@@ -15,10 +15,9 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
-#include <malloc.h>
 
 #include <aacdecoder_lib.h>
-#include "pico/time.h"
+#include "usbpods_port.h"
 
 #include "aacp_mic_dec.h"
 
@@ -98,16 +97,14 @@ static struct {
 // chunks; doing that from the async worker context hung the system on
 // hardware (same family as upstream's "FDK-AAC hangs on Core 1" note).
 // Heap occupancy is logged at open so an out-of-memory failure is visible:
-// arena = heap claimed from the system, uordblks = in use, fordblks = free;
-// region = the total heap area from the linker (end .. __StackLimit).
-extern char __StackLimit[];
-extern char end[];   // linker: end of .bss = start of heap
-
+// arena = heap claimed from the system, inuse / free = inside the arena;
+// region = the total heap area the board provides (see up_heap_info).
 static void dec_report_heap(const char *tag) {
-    struct mallinfo mi = mallinfo();
+    up_heap_info_t hi;
+    up_heap_info(&hi);
     printf("[DEC] heap %s: region=%u arena=%u inuse=%u free=%u\n",
-           tag, (unsigned)(__StackLimit - end),
-           (unsigned) mi.arena, (unsigned) mi.uordblks, (unsigned) mi.fordblks);
+           tag, (unsigned) hi.region,
+           (unsigned) hi.arena, (unsigned) hi.inuse, (unsigned) hi.free);
 }
 
 bool aacp_mic_dec_init(void) {
@@ -158,9 +155,9 @@ bool aacp_mic_dec_decode(const uint8_t *au, uint16_t len) {
     UINT   valid  = len;
     aacDecoder_Fill(mic_dec, inb, &insz, &valid);
 
-    uint32_t t0 = time_us_32();
+    uint32_t t0 = up_time_us();
     AAC_DECODER_ERROR err = aacDecoder_DecodeFrame(mic_dec, mic_pcm, MIC_PCM_MAX_SAMPLES, 0);
-    uint32_t dt = time_us_32() - t0;
+    uint32_t dt = up_time_us() - t0;
 
     if (err != AAC_DEC_OK) {
         // Keep PCM continuity for the USB stream: substitute one frame of

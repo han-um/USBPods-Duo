@@ -9,7 +9,7 @@
 
 #include "btstack_hci.h"
 #include "btstack_avdtp_source.h"
-#include "pico_w_led.h"
+#include "usbpods_board.h"
 
 
 #define A2DP_SOURCE_DEMO_INQUIRY_DURATION_1280MS 12

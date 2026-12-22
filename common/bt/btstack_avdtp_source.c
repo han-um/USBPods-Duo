@@ -43,19 +43,17 @@
 
 #include <stdint.h>
 #include <stdio.h>
-#include <malloc.h>
 #include <string.h>
 #include "btstack.h"
 #include "btstack_avdtp_source.h"
-#include "pico/multicore.h"
-#include "pico/util/queue.h"
+#include "usbpods_port.h"
 
 #include "btstack_hci.h"
 #include "btstack_aacp.h"
 #include "avdtp_reclaim.h"
 #include "classic/device_id_server.h"
 
-#include "pico_w_led.h"
+#include "usbpods_board.h"
 
 #define HAVE_AAC_FDK
 
@@ -411,8 +409,8 @@ typedef struct {
 } audio_slot_t;
 
 static audio_slot_t slot_pool[AUDIO_SLOT_COUNT_MAX];
-static queue_t free_queue;
-static queue_t ready_queue;
+static up_queue_t free_queue;
+static up_queue_t ready_queue;
 static uint8_t active_slot_count = AUDIO_SLOT_COUNT_SBC; // current queue depth
 
 // USB-side filling state (written only from Core 0)
@@ -481,8 +479,8 @@ typedef struct {
 } encoded_frame_t;
 
 static encoded_frame_t encoded_frame_pool[ENCODED_FRAME_QUEUE_DEPTH];
-static queue_t encoded_free_queue;   // Core 1 gets empty frames from here
-static queue_t encoded_ready_queue;  // Core 1 pushes encoded frames here, Core 0 pops
+static up_queue_t encoded_free_queue;   // Core 1 gets empty frames from here
+static up_queue_t encoded_ready_queue;  // Core 1 pushes encoded frames here, Core 0 pops
 
 static volatile bool core1_encoder_active = false;
 static volatile uint32_t core1_encode_count = 0;  // debug: frames encoded by Core 1
@@ -874,10 +872,10 @@ static void suspend_recovery_handler(btstack_timer_source_t *timer) {
 
 void audio_slot_queue_init(void) {
     active_slot_count = AUDIO_SLOT_COUNT_SBC;  // default
-    queue_init(&free_queue,  sizeof(uint8_t), AUDIO_SLOT_COUNT_MAX);
-    queue_init(&ready_queue, sizeof(uint8_t), AUDIO_SLOT_COUNT_MAX);
+    up_queue_init(&free_queue,  sizeof(uint8_t), AUDIO_SLOT_COUNT_MAX);
+    up_queue_init(&ready_queue, sizeof(uint8_t), AUDIO_SLOT_COUNT_MAX);
     for (uint8_t i = 0; i < active_slot_count; i++) {
-        queue_try_add(&free_queue, &i);
+        up_queue_try_add(&free_queue, &i);
     }
     filling_slot_valid = false;
     filling_offset = 0;
@@ -886,8 +884,8 @@ void audio_slot_queue_init(void) {
 void audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t slot_count) {
     // Drain both queues
     uint8_t idx;
-    while (queue_try_remove(&ready_queue, &idx)) {}
-    while (queue_try_remove(&free_queue, &idx)) {}
+    while (up_queue_try_remove(&ready_queue, &idx)) {}
+    while (up_queue_try_remove(&free_queue, &idx)) {}
     // Return filling slot if any
     if (filling_slot_valid) {
         filling_slot_valid = false;
@@ -897,7 +895,7 @@ void audio_slot_queue_configure_with_count(uint16_t samples_per_slot, uint8_t sl
     active_slot_count = (slot_count <= AUDIO_SLOT_COUNT_MAX) ? slot_count : AUDIO_SLOT_COUNT_MAX;
     // Repopulate free queue with new count
     for (uint8_t i = 0; i < active_slot_count; i++) {
-        queue_try_add(&free_queue, &i);
+        up_queue_try_add(&free_queue, &i);
     }
     printf("Slot queue: %d slots x %d samples\n", active_slot_count, samples_per_slot);
 }
@@ -913,7 +911,7 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count) {
     while (remaining > 0) {
         // Acquire a filling slot if we don't have one
         if (!filling_slot_valid) {
-            if (!queue_try_remove(&free_queue, &filling_slot_idx)) {
+            if (!up_queue_try_remove(&free_queue, &filling_slot_idx)) {
                 return; // no free slots, drop samples
             }
             filling_slot_valid = true;
@@ -931,9 +929,9 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count) {
 
         // If slot is full, push to ready queue
         if (filling_offset >= slot_frame_int16) {
-            if (!queue_try_add(&ready_queue, &filling_slot_idx)) {
+            if (!up_queue_try_add(&ready_queue, &filling_slot_idx)) {
                 // Ready queue full, return slot to free (drop data)
-                queue_try_add(&free_queue, &filling_slot_idx);
+                up_queue_try_add(&free_queue, &filling_slot_idx);
             }
             filling_slot_valid = false;
             filling_offset = 0;
@@ -943,11 +941,11 @@ void audio_slot_push_samples(const int16_t *src, uint16_t stereo_pair_count) {
 
 // BT-side helpers: pop a ready slot or get a silence slot
 static bool audio_slot_pop(uint8_t *slot_idx) {
-    if (queue_try_remove(&ready_queue, slot_idx)) {
+    if (up_queue_try_remove(&ready_queue, slot_idx)) {
         return true;
     }
     // No data ready — produce silence
-    if (queue_try_remove(&free_queue, slot_idx)) {
+    if (up_queue_try_remove(&free_queue, slot_idx)) {
         memset(slot_pool[*slot_idx].data, 0, slot_frame_int16 * sizeof(int16_t));
         return true;
     }
@@ -956,20 +954,20 @@ static bool audio_slot_pop(uint8_t *slot_idx) {
 
 // Check if real audio data is available (not silence)
 static bool audio_slot_has_data(void) {
-    return queue_get_level(&ready_queue) > 0;
+    return up_queue_level(&ready_queue) > 0;
 }
 
 static void audio_slot_release(uint8_t slot_idx) {
-    queue_try_add(&free_queue, &slot_idx);
+    up_queue_try_add(&free_queue, &slot_idx);
 }
 
 // --- Core 1 AAC-ELD encoder ---
 
 static void encoded_frame_queue_init(void) {
-    queue_init(&encoded_free_queue,  sizeof(uint8_t), ENCODED_FRAME_QUEUE_DEPTH);
-    queue_init(&encoded_ready_queue, sizeof(uint8_t), ENCODED_FRAME_QUEUE_DEPTH);
+    up_queue_init(&encoded_free_queue,  sizeof(uint8_t), ENCODED_FRAME_QUEUE_DEPTH);
+    up_queue_init(&encoded_ready_queue, sizeof(uint8_t), ENCODED_FRAME_QUEUE_DEPTH);
     for (uint8_t i = 0; i < ENCODED_FRAME_QUEUE_DEPTH; i++) {
-        queue_try_add(&encoded_free_queue, &i);
+        up_queue_try_add(&encoded_free_queue, &i);
     }
 }
 
@@ -999,7 +997,7 @@ void core1_aaceld_encoder_loop(void) {
     while (true) {
         if (!core1_encoder_active) {
             core1_state = 0;
-            sleep_ms(1);
+            up_sleep_ms(1);
             continue;
         }
         core1_state = 1;
@@ -1007,17 +1005,17 @@ void core1_aaceld_encoder_loop(void) {
         // Get a raw audio slot (real data or silence)
         uint8_t raw_slot_idx;
         if (!audio_slot_pop(&raw_slot_idx)) {
-            sleep_us(500);
+            up_sleep_us(500);
             continue;
         }
         core1_state = 2;
 
         // Get an encoded frame slot
         uint8_t enc_idx;
-        if (!queue_try_remove(&encoded_free_queue, &enc_idx)) {
+        if (!up_queue_try_remove(&encoded_free_queue, &enc_idx)) {
             // No free encoded slots — drop raw data
             audio_slot_release(raw_slot_idx);
-            sleep_us(500);
+            up_sleep_us(500);
             continue;
         }
         core1_state = 3;
@@ -1040,7 +1038,7 @@ void core1_aaceld_encoder_loop(void) {
         audio_slot_release(raw_slot_idx);
 
         if (err != AACENC_OK || out_args.numOutBytes == 0) {
-            queue_try_add(&encoded_free_queue, &enc_idx);
+            up_queue_try_add(&encoded_free_queue, &enc_idx);
             continue;
         }
 
@@ -1057,8 +1055,8 @@ void core1_aaceld_encoder_loop(void) {
         encoded_frame_pool[enc_idx].length = 4 + out_args.numOutBytes;
 
         // Push to ready queue for Core 0
-        if (!queue_try_add(&encoded_ready_queue, &enc_idx)) {
-            queue_try_add(&encoded_free_queue, &enc_idx);
+        if (!up_queue_try_add(&encoded_ready_queue, &enc_idx)) {
+            up_queue_try_add(&encoded_free_queue, &enc_idx);
         }
     }
 }
@@ -1958,18 +1956,20 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                 }
                 {   // heap telemetry: the mic decoder holds ~260KB, encoder
                     // must fit in what's left (error 33 = AACENC_MEMORY_ERROR)
-                    struct mallinfo mi = mallinfo();
+                    up_heap_info_t hi;
+                    up_heap_info(&hi);
                     printf("ENC heap before open: arena=%u inuse=%u\n",
-                           (unsigned) mi.arena, (unsigned) mi.uordblks);
+                           (unsigned) hi.arena, (unsigned) hi.inuse);
                 }
                 if ((err = aacEncOpen(&handleAAC, 0x01, 2)) != AACENC_OK) {
                     printf("Couldn't open AAC-ELD encoder: %d\n", err);
                     break;
                 }
                 {
-                    struct mallinfo mi = mallinfo();
+                    up_heap_info_t hi;
+                    up_heap_info(&hi);
                     printf("ENC heap after open: arena=%u inuse=%u\n",
-                           (unsigned) mi.arena, (unsigned) mi.uordblks);
+                           (unsigned) hi.arena, (unsigned) hi.inuse);
                 }
                 if ((err = aacEncoder_SetParam(handleAAC, AACENC_AOT, 39)) != AACENC_OK) {
                     printf("Couldn't set AAC-ELD AOT: %d\n", err);
@@ -2744,7 +2744,7 @@ void set_next_capablity_and_start_stream(){
         return;
     }
 
-    //sleep_ms(200);
+    //up_sleep_ms(200);
 
     int result = set_next_codec(cur_capability);
 

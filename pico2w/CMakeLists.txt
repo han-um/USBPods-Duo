@@ -81,6 +81,7 @@ target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}
     ${CMAKE_CURRENT_LIST_DIR}/src
     ${CMAKE_CURRENT_LIST_DIR}/src/tinyusb
+    ${COMMON_DIR}
     ${COMMON_DIR}/bt
 )
 
