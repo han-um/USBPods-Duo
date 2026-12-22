@@ -44,6 +44,8 @@ void avdtp_set_usb_speaker_open(bool open);
 // True once after the USB host newly asked for the sink (speaker opened or
 // PCM started). The main loop answers it with a2dp_source_reconnect().
 bool avdtp_take_usb_reconnect_request(void);
+// Suspend + restart the running stream (AirPods need it after a mic stop).
+void avdtp_resync_stream(const char *why);
 
 // Suspend (true) / allow (false) automatic A2DP reconnects.
 void avdtp_reclaim_hold_set(bool hold);

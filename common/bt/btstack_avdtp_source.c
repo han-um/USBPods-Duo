@@ -870,6 +870,23 @@ static void suspend_recovery_handler(btstack_timer_source_t *timer) {
     avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
 }
 
+// Suspend the stream and start it again (the SUSPEND accept handler restarts
+// it, the recovery timer covers a lost response). The AirPods need this after
+// the hi-res mic stream is stopped: without it they are left in a broken
+// transport state and play on one bud only (seen live 2026-12-23; librepods
+// does the same "A2DP transport reset" after its 0x58 STOP).
+void avdtp_resync_stream(const char *why) {
+    if (!is_streaming || stream_lost || suspend_recovery_pending) return;
+    printf("[A2DP] suspend/resume to resync the sink (%s)\n", why);
+    a2dp_demo_timer_stop(&media_tracker);
+    suspend_recovery_pending = true;
+    btstack_run_loop_remove_timer(&suspend_recovery_timer);
+    btstack_run_loop_set_timer_handler(&suspend_recovery_timer, suspend_recovery_handler);
+    btstack_run_loop_set_timer(&suspend_recovery_timer, SUSPEND_RECOVERY_TIMEOUT_MS);
+    btstack_run_loop_add_timer(&suspend_recovery_timer);
+    avdtp_source_suspend(media_tracker.avdtp_cid, media_tracker.local_seid);
+}
+
 void audio_slot_queue_init(void) {
     active_slot_count = AUDIO_SLOT_COUNT_SBC;  // default
     up_queue_init(&free_queue,  sizeof(uint8_t), AUDIO_SLOT_COUNT_MAX);

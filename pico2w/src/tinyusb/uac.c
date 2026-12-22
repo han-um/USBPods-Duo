@@ -435,7 +435,8 @@ void tinyusb_control_task(void){
    if (ITF_NUM_AUDIO_STREAMING_MIC == itf && alt == 0)
    {
        printf("[USB] mic interface closed (alt 0)\n");
-       mic_stop_pending = true;
+       mic_start_pending = false;   // latest state wins, see tud_audio_set_itf_cb
+       mic_stop_pending  = true;
    }
 
    return true;
@@ -460,8 +461,12 @@ void tinyusb_control_task(void){
    if (ITF_NUM_AUDIO_STREAMING_MIC == itf)
    {
        printf("[USB] mic interface alt %d\n", alt);
-       if (alt != 0) mic_start_pending = true;
-       else          mic_stop_pending  = true;
+       // Windows opens the stream as alt 1 -> alt 0 -> alt 1 within a few ms.
+       // The main loop polls every 50 ms and runs start before stop, so with
+       // both latched the mic ended up stopped while the host had it open.
+       // Only the latest state counts: each request cancels the opposite one.
+       if (alt != 0) { mic_stop_pending  = false; mic_start_pending = true; }
+       else          { mic_start_pending = false; mic_stop_pending  = true; }
        return true;
    }
 

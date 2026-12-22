@@ -361,6 +361,17 @@ static void aacp_mic_stats_report(btstack_timer_source_t *ts) {
     btstack_run_loop_add_timer(ts);
 }
 
+// After a mic STOP the AirPods play on one bud only until the A2DP stream is
+// suspended and resumed (see avdtp_resync_stream). Skipped if the mic was
+// started again in the meantime.
+#define AACP_MIC_STOP_RESYNC_MS 300
+static btstack_timer_source_t aacp_mic_resync_timer;
+static void aacp_mic_resync_handler(btstack_timer_source_t *ts) {
+    (void)ts;
+    if (aacp_mic_running) return;
+    avdtp_resync_stream("mic stopped");
+}
+
 void aacp_mic_start(void) {
     aacp_mic_want = true;
     if (aacp_cid == 0 || !aacp_connected) {
@@ -398,6 +409,11 @@ void aacp_mic_stop(void) {
            (unsigned long) mic_stats.sdu_total, (unsigned long) mic_stats.au_total);
     if (aacp_cid != 0 && aacp_connected) {
         aacp_tx_enqueue(aacp_mic_stop_bytes, sizeof(aacp_mic_stop_bytes));
+        // Give the STOP time to go out and be processed, then reset A2DP.
+        btstack_run_loop_remove_timer(&aacp_mic_resync_timer);
+        btstack_run_loop_set_timer_handler(&aacp_mic_resync_timer, aacp_mic_resync_handler);
+        btstack_run_loop_set_timer(&aacp_mic_resync_timer, AACP_MIC_STOP_RESYNC_MS);
+        btstack_run_loop_add_timer(&aacp_mic_resync_timer);
     }
     aacp_mic_teardown();
 }
