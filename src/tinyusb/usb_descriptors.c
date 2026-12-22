@@ -77,7 +77,8 @@ uint8_t const * tud_descriptor_device_cb(void)
 //--------------------------------------------------------------------+
 #define CONFIG_TOTAL_LEN    	(TUD_CONFIG_DESC_LEN \
     + CFG_TUD_AUDIO * TUD_AUDIO_HEADSET_STEREO_DESC_LEN \
-    + CFG_TUD_CDC * TUD_CDC_DESC_LEN)
+    + CFG_TUD_CDC * TUD_CDC_DESC_LEN \
+    + CFG_TUD_HID * TUD_HID_DESC_LEN)
 
 #if CFG_TUSB_MCU == OPT_MCU_LPC175X_6X || CFG_TUSB_MCU == OPT_MCU_LPC177X_8X || CFG_TUSB_MCU == OPT_MCU_LPC40XX
   // LPC 17xx and 40xx endpoint type (bulk/interrupt/iso) are fixed by its number
@@ -117,6 +118,36 @@ uint8_t const * tud_descriptor_device_cb(void)
 #define EPNUM_CDC_NOTIF   0x83
 #define EPNUM_CDC_OUT     0x04
 #define EPNUM_CDC_IN      0x84
+#define EPNUM_HID_CC_IN   0x85
+
+// HID Consumer Control: 1-byte report, no report ID.
+// Bit order must match hid_consumer.h HID_CC_*.
+uint8_t const desc_hid_consumer_report[] =
+{
+  0x05, 0x0C,        // Usage Page (Consumer)
+  0x09, 0x01,        // Usage (Consumer Control)
+  0xA1, 0x01,        // Collection (Application)
+    0x15, 0x00,      //   Logical Minimum (0)
+    0x25, 0x01,      //   Logical Maximum (1)
+    0x09, 0xE9,      //   Usage (Volume Increment)     bit 0
+    0x09, 0xEA,      //   Usage (Volume Decrement)     bit 1
+    0x09, 0xE2,      //   Usage (Mute)                 bit 2
+    0x09, 0xCD,      //   Usage (Play/Pause)           bit 3
+    0x09, 0xB5,      //   Usage (Scan Next Track)      bit 4
+    0x09, 0xB6,      //   Usage (Scan Previous Track)  bit 5
+    0x09, 0xB0,      //   Usage (Play)                 bit 6
+    0x09, 0xB1,      //   Usage (Pause)                bit 7
+    0x75, 0x01,      //   Report Size (1)
+    0x95, 0x08,      //   Report Count (8)
+    0x81, 0x02,      //   Input (Data, Variable, Absolute)
+  0xC0               // End Collection
+};
+
+uint8_t const * tud_hid_descriptor_report_cb(uint8_t instance)
+{
+  (void) instance;
+  return desc_hid_consumer_report;
+}
 
 uint8_t const desc_configuration[] =
 {
@@ -127,7 +158,10 @@ uint8_t const desc_configuration[] =
     TUD_AUDIO_HEADSET_STEREO_DESCRIPTOR(2, EPNUM_AUDIO_OUT, EPNUM_AUDIO_IN | 0x80, EPNUM_AUDIO_INT | 0x80),
 
     // CDC-ACM debug console: control itf, string idx, notif EP, notif size, data OUT, data IN, data EP size
-    TUD_CDC_DESCRIPTOR(ITF_NUM_CDC, 6, EPNUM_CDC_NOTIF, 8, EPNUM_CDC_OUT, EPNUM_CDC_IN, 64)
+    TUD_CDC_DESCRIPTOR(ITF_NUM_CDC, 6, EPNUM_CDC_NOTIF, 8, EPNUM_CDC_OUT, EPNUM_CDC_IN, 64),
+
+    // HID Consumer Control (media keys). IN-only, 1-byte report, 10 ms poll.
+    TUD_HID_DESCRIPTOR(ITF_NUM_HID_CONSUMER, 7, HID_ITF_PROTOCOL_NONE, sizeof(desc_hid_consumer_report), EPNUM_HID_CC_IN, CFG_TUD_HID_EP_BUFSIZE, 10)
 
   };
 
@@ -168,6 +202,7 @@ char const *string_desc_arr[] =
   "TinyUSB BT",             // 4: Audio Interface
   "TinyUSB BT",                 // 5: Audio Interface
   "Pico Debug Console",           // 6: CDC debug console
+  "TinyUSB BT Media Keys",        // 7: HID Consumer Control
 };
 
 

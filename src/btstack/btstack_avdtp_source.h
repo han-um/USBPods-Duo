@@ -49,6 +49,16 @@ bool avdtp_take_usb_reconnect_request(void);
 // Suspend (true) / allow (false) automatic A2DP reconnects.
 void avdtp_reclaim_hold_set(bool hold);
 
+// True while the USB host is actually sending PCM.
+bool avdtp_usb_is_streaming(void);
+// True while the USB host has the speaker open or is sending PCM.
+bool avdtp_usb_wants_sink(void);
+
+// USB task: consume the latched speaker unmute / nudge requested by the
+// post-reclaim host session wake.
+bool avdtp_host_wake_take_unmute(void);
+bool avdtp_host_wake_take_iso_nudge(void);
+
 // AACP reported that another host owns the stream: stop sending and do not
 // reclaim until the USB host asks for the sink again.
 void avdtp_dual_connect_note_they_own(void);

@@ -30,6 +30,7 @@
  #include "tusb.h"
  #include "usb_descriptors.h"
  #include "debug_cdc.h"
+ #include "../hid_consumer.h"
 
  #include "../btstack/btstack_avdtp_source.h"
  #include "../btstack/aacp_mic_dec.h"
@@ -133,6 +134,7 @@
  void tinyusb_task(void){
     tud_task(); // TinyUSB device task
     debug_cdc_task(); // drain buffered stdout to the CDC console (same context as tud_task)
+    hid_consumer_task(); // send latched media keys
     audio_task();
  }
  
@@ -607,6 +609,37 @@ void audio_control_task(void)
 
     tud_audio_int_write(&data);
     //*get_is_bt_sink_volume_changed_ptr() = false;
+   }
+
+   // Host session wake after a dual-connect reclaim (see host_session_wake.h).
+   // One interrupt per tick: unmute first, then the "nudge" (local buffer
+   // reset + volume interrupt) if the host still sends no PCM.
+   if (avdtp_host_wake_take_unmute()) {
+     for (uint8_t i = 0; i < CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1; i++) {
+       mute[i] = 0;
+     }
+     const audio_interrupt_data_t mute_int = {
+       .bInfo = 0,
+       .bAttribute = AUDIO_CS_REQ_CUR,
+       .wValue_cn_or_mcn = 0,
+       .wValue_cs = AUDIO_FU_CTRL_MUTE,
+       .wIndex_ep_or_int = 0,
+       .wIndex_entity_id = UAC2_ENTITY_SPK_FEATURE_UNIT,
+     };
+     tud_audio_int_write(&mute_int);
+     printf("[USB] speaker unmute interrupt (host session wake)\n");
+   } else if (avdtp_host_wake_take_iso_nudge()) {
+     spk_data_size = 0;
+     const audio_interrupt_data_t vol_int = {
+       .bInfo = 0,
+       .bAttribute = AUDIO_CS_REQ_CUR,
+       .wValue_cn_or_mcn = 0,
+       .wValue_cs = AUDIO_FU_CTRL_VOLUME,
+       .wIndex_ep_or_int = 0,
+       .wIndex_entity_id = UAC2_ENTITY_SPK_FEATURE_UNIT,
+     };
+     tud_audio_int_write(&vol_int);
+     printf("[USB] speaker nudge (buffer reset + volume interrupt)\n");
    }
 
   }

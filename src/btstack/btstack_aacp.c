@@ -25,6 +25,8 @@
 #include "btstack_aacp.h"
 #include "aacp_mic_dec.h"
 #include "btstack_avdtp_source.h"
+#include "aacp_ear.h"
+#include "../hid_consumer.h"
 
 #define AACP_PSM              0x1001
 // Requested local MTU. BTstack clamps this to l2cap_max_mtu() =
@@ -110,6 +112,28 @@ static bd_addr_t  aacp_addr;
 static uint8_t    aacp_attempts  = 0;      // connect attempts this A2DP session
 static bool       aacp_got_control = false; // first valid AACP control packet seen
 static uint8_t    aacp_owns = AACP_OWNS_UNKNOWN;
+
+// --- Ear detection -> host media keys (ported from giiyms/usbpods-max) ---
+// Debounced in/out-of-ear state. Taking them out sends HID Pause only when
+// the host is actually playing; putting them back sends HID Play only if we
+// paused. The first report after connect never sends a key.
+static uint8_t aacp_ear_a = 0xFF;          // last raw report (primary)
+static uint8_t aacp_ear_b = 0xFF;          // last raw report (secondary)
+static bool    aacp_ear_known       = false;
+static bool    aacp_ear_off         = false;
+static bool    aacp_ear_pending     = false;
+static bool    aacp_ear_pending_off = false;
+static bool    aacp_resume_pending  = false;
+static btstack_timer_source_t aacp_ear_timer;
+
+static void aacp_ear_reset(void) {
+    btstack_run_loop_remove_timer(&aacp_ear_timer);
+    aacp_ear_a = aacp_ear_b = 0xFF;
+    aacp_ear_known      = false;
+    aacp_ear_off        = false;
+    aacp_ear_pending    = false;
+    aacp_resume_pending = false;
+}
 
 static btstack_timer_source_t aacp_connect_timer;
 
@@ -205,6 +229,7 @@ void aacp_disconnect(void) {
     aacp_tx_head   = 0;
     aacp_tx_count  = 0;
     aacp_owns      = AACP_OWNS_UNKNOWN;
+    aacp_ear_reset();
 }
 
 bool aacp_is_connected(void) {
@@ -294,6 +319,11 @@ static void aacp_handle_ownership(const uint8_t *pkt, uint16_t size) {
     }
     if (opcode == 0x0011 && aacp_pkt_contains(pkt, size, aacp_own_false_key)) {
         printf("[AACP] 0x11 SetOwnershipToFalse - yielding the stream\n");
+        if (avdtp_usb_is_streaming()) {
+            // The other device asked for the AirPods: stop the host player
+            // rather than let it play into nothing.
+            hid_consumer_pause();
+        }
         aacp_tx_enqueue(aacp_owns_giveup, sizeof(aacp_owns_giveup));
         aacp_owns = AACP_OWNS_NO;
         avdtp_dual_connect_note_they_own();
@@ -432,6 +462,77 @@ static void aacp_handle_audio_sdu(const uint8_t *sdu, uint16_t size) {
 }
 
 // ------------------------------------------------------------------
+// Ear detection (opcode 0x0006) and stem presses (opcode 0x0019)
+
+static void aacp_ear_timer_fired(btstack_timer_source_t *ts) {
+    UNUSED(ts);
+    if (!aacp_ear_pending) return;
+    aacp_ear_pending = false;
+    bool now_off = aacp_ear_pending_off;
+    if (!aacp_ear_known) {
+        aacp_ear_known = true;
+        aacp_ear_off   = now_off;
+        return;   // first report after connect: never start/stop media
+    }
+    if (now_off == aacp_ear_off) return;
+    aacp_ear_off = now_off;
+
+    if (now_off) {
+        // Pause only if the host is really playing through us; otherwise a
+        // later put-on would start media the user never had running.
+        if (check_is_streaming() && avdtp_usb_is_streaming()) {
+            hid_consumer_pause();
+            aacp_resume_pending = true;
+            printf("[AACP] out of ear: HID Pause (resume pending)\n");
+        }
+    } else if (aacp_resume_pending) {
+        aacp_resume_pending = false;
+        hid_consumer_play();
+        printf("[AACP] back in ear: HID Play\n");
+    }
+}
+
+static void aacp_ear_consider(uint8_t a, uint8_t b) {
+    if (a == 0xFF || b == 0xFF) return;   // unknown: ignore
+    bool off = aacp_ear_is_off_head(a, b);
+    if (aacp_ear_pending && aacp_ear_pending_off == off) return;
+    if (aacp_ear_known && !aacp_ear_pending && aacp_ear_off == off) return;
+    aacp_ear_pending     = true;
+    aacp_ear_pending_off = off;
+    btstack_run_loop_remove_timer(&aacp_ear_timer);
+    btstack_run_loop_set_timer_handler(&aacp_ear_timer, aacp_ear_timer_fired);
+    btstack_run_loop_set_timer(&aacp_ear_timer, aacp_ear_commit_delay_ms(off, aacp_resume_pending));
+    btstack_run_loop_add_timer(&aacp_ear_timer);
+}
+
+static void aacp_handle_ear_and_stem(const uint8_t *pkt, uint16_t size) {
+    uint16_t opcode = little_endian_read_16(pkt, 4);
+    if (opcode == 0x0006 && size >= 7) {
+        uint8_t a = pkt[6];
+        uint8_t b = (size >= 8) ? pkt[7] : pkt[6];
+        if (a != aacp_ear_a || b != aacp_ear_b) {
+            aacp_ear_a = a;
+            aacp_ear_b = b;
+            printf("[AACP] ear %u/%u (0=in 1=out 2=case)\n", (unsigned) a, (unsigned) b);
+            aacp_ear_consider(a, b);
+        }
+        return;
+    }
+    // Stem press: 04 00 04 00 19 00 <type> <bud>. librepods defaults:
+    // single = play/pause, double = next, triple = previous. Long press
+    // (0x08) is left to the AirPods (noise-control cycle).
+    if (opcode == 0x0019 && size == 8 && (pkt[7] == 0x01 || pkt[7] == 0x02)) {
+        switch (pkt[6]) {
+            case 0x05: hid_consumer_play_pause(); break;
+            case 0x06: hid_consumer_next();       break;
+            case 0x07: hid_consumer_prev();       break;
+            default: return;
+        }
+        printf("[AACP] stem press type=0x%02X bud=0x%02X\n", pkt[6], pkt[7]);
+    }
+}
+
+// ------------------------------------------------------------------
 
 static void aacp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size) {
     UNUSED(channel);
@@ -465,6 +566,7 @@ static void aacp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
                     aacp_tx_head   = 0;
                     aacp_tx_count  = 0;
                     aacp_owns      = AACP_OWNS_UNKNOWN;
+                    aacp_ear_reset();
                     aacp_mic_teardown();
                     break;
                 default:
@@ -485,6 +587,7 @@ static void aacp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
             if (size >= 6 && packet[0] == 0x04 && packet[1] == 0x00 &&
                 packet[2] == 0x04 && packet[3] == 0x00) {
                 aacp_handle_ownership(packet, size);
+                aacp_handle_ear_and_stem(packet, size);
                 if (!aacp_got_control) {
                     aacp_got_control = true;
                     printf("[AACP] control channel confirmed (first packet)\n");
