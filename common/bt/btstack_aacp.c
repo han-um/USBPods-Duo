@@ -25,7 +25,6 @@
 #include "btstack_aacp.h"
 #include "aacp_mic_dec.h"
 #include "btstack_avdtp_source.h"
-#include "hid_consumer.h"
 
 #define AACP_PSM              0x1001
 // Requested local MTU. BTstack clamps this to l2cap_max_mtu() =
@@ -453,9 +452,9 @@ static void aacp_handle_audio_sdu(const uint8_t *sdu, uint16_t size) {
 }
 
 // ------------------------------------------------------------------
-// Ear detection (opcode 0x0006) and stem presses (opcode 0x0019)
+// Ear detection (opcode 0x0006)
 
-static void aacp_handle_ear_and_stem(const uint8_t *pkt, uint16_t size) {
+static void aacp_handle_ear(const uint8_t *pkt, uint16_t size) {
     uint16_t opcode = little_endian_read_16(pkt, 4);
     if (opcode == 0x0006 && size >= 7) {
         uint8_t a = pkt[6];
@@ -468,18 +467,10 @@ static void aacp_handle_ear_and_stem(const uint8_t *pkt, uint16_t size) {
         }
         return;
     }
-    // Stem press: 04 00 04 00 19 00 <type> <bud>. librepods defaults:
-    // single = play/pause, double = next, triple = previous. Long press
-    // (0x08) is left to the AirPods (noise-control cycle).
-    if (opcode == 0x0019 && size == 8 && (pkt[7] == 0x01 || pkt[7] == 0x02)) {
-        switch (pkt[6]) {
-            case 0x05: hid_consumer_play_pause(); break;
-            case 0x06: hid_consumer_next();       break;
-            case 0x07: hid_consumer_prev();       break;
-            default: return;
-        }
-        printf("[AACP] stem press type=0x%02X bud=0x%02X\n", pkt[6], pkt[7]);
-    }
+    // Stem presses (opcode 0x0019) are deliberately not turned into host
+    // media keys: the AirPods also deliver the press to the phone, so one
+    // press paused the phone while the PC was the one playing, and most
+    // Windows apps (games) ignore the key anyway.
 }
 
 // ------------------------------------------------------------------
@@ -548,7 +539,7 @@ static void aacp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
                     avdtp_note_audio_source(none);
                 }
                 aacp_handle_ownership(packet, size);
-                aacp_handle_ear_and_stem(packet, size);
+                aacp_handle_ear(packet, size);
                 if (!aacp_got_control) {
                     aacp_got_control = true;
                     printf("[AACP] control channel confirmed (first packet)\n");
