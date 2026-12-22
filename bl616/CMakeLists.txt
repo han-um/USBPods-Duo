@@ -82,6 +82,7 @@ target_sources(app PRIVATE
     ${COMMON_DIR}/bt/btstack_hci.c
     ${COMMON_DIR}/bt/btstack_aacp.c
     ${COMMON_DIR}/bt/aacp_mic_dec.c
+    ${COMMON_DIR}/mic_gain.c
     src/hci_transport_bl616.c
     src/board_bl616.c
     src/usb_stub.c

@@ -19,6 +19,7 @@
 #include "bflb_gpio.h"
 #include "bflb_mtimer.h"
 #include "lfs_kv.h"
+#include "mic_gain.h"
 
 #include "btstack_tlv.h"
 #include "usbpods_board.h"
@@ -114,6 +115,14 @@ uint8_t read_uint8_last_flash(void)
     return v;
 }
 bool write_uint8_last_flash(uint8_t value)  { return kv_set("up_slot", &value, 1); }
+
+uint8_t read_mic_gain_flash(void)
+{
+    uint8_t db = 0;
+    kv_get("up_gain", &db, 1);
+    return db > MIC_GAIN_DB_MAX ? 0 : db;
+}
+bool write_mic_gain_flash(uint8_t gain_db)  { return kv_set("up_gain", &gain_db, 1); }
 
 static void read_mac(const char *key, uint8_t mac[MAC_LEN])
 {

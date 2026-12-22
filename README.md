@@ -68,12 +68,14 @@ Pairing and buttons work as in upstream:
    - If you flashed this fork over stock USBPods firmware, **re-pair once**: this fork advertises an Apple vendor ID (required for the mic protocol), and the AirPods treat it as a new device.
 2. **Playback**: select `TinyUSB BT` as the output device and play audio.
 3. **Microphone**: select `TinyUSB BT` as the recording device. The mic stream starts when an application opens the device and stops when it closes it. First capture after plug-in can take a couple of seconds (the firmware retries the mic start once automatically).
+   - **Mic boost**: the recording volume slider is a software boost applied on the dongle, **0 to +36 dB** in 1 dB steps (0 % = no boost, as before; about 87 % = +24 dB on Windows). The AirPods mic is quiet, so expect to use a fair amount of it. Near the top a limiter squashes loud peaks and speech starts to distort. The value is stored on the dongle; mute works too.
 4. **Reconnect**: short-press BOOTSEL when not streaming. Volume: single press = up, double press = down while connected.
 5. Two pairing slots (device A/B) and the LED status patterns are unchanged from upstream — see the [upstream README](https://github.com/wasdwasd0105/USBPods-Pico2W#usage) for details.
 
 ### Troubleshooting
 
 - **Mic shows level 0 right after reflashing**: Windows' audio engine sometimes caches the old device state. Unplug and replug the dongle.
+- **After updating from v1.1.0 or earlier, the dongle shows up as a new audio device** (e.g. `3- TinyUSB BT`): select it again as the default playback/recording device. The USB product ID changed on purpose (see below).
 - **Attach logs when reporting issues**: the dongle exposes a serial port (`Pico Debug Console` / a COM port) next to the audio device. Open it with any terminal program (e.g. PuTTY, 115200 baud, any settings) — the firmware buffers its boot log and streams live status lines (`[AACP]`, `[MIC]`, `[DEC]`) once a terminal attaches. Nothing is sent unless you open the port.
 
 
@@ -101,6 +103,7 @@ Fixes and behavioral changes (all of these bit us during development):
 - **Mic decoder heap trimmed further**: fdk-aac's output limiter is created for 2 channels at 64 kHz instead of 8 channels at 96 kHz, and the transport input buffer is 2 KB instead of 32 KB. Measured from the `[DEC] heap before/after` log lines: the decoder now holds 183 KB (was ~258 KB) next to the encoder's 119 KB.
 - **Encoder heap halved**: fdk-aac's encoder reserved quantizer work buffers for 8 channels (76 KB) in its "dynamic RAM" block; this firmware only encodes stereo, so the block now holds 2 (19 KB), and opening the encoder for more channels fails cleanly instead of overrunning it. Measured: encoder 119 KB → 63 KB, whole audio path 302 KB → 246 KB.
 - **Mic fixes found while measuring**: (1) Windows opens the recording stream as alt 1 → 0 → 1 within a few ms; both a start and a stop request were latched and the mic was stopped right after it started. The latest request now cancels the opposite one. (2) After the mic stream is stopped the AirPods played on one bud only; the A2DP stream is now suspended and resumed 300 ms after the stop, as librepods does ("A2DP transport reset").
+- **Mic boost** (ported from [giiyms/usbpods-max](https://github.com/giiyms/usbpods-max), `common/mic_gain.{c,h}`): a UAC2 feature unit on the mic path exposes volume (0..+36 dB; usbpods-max stops at +24) and mute; the gain is applied to the decoded PCM with a soft-clip limiter and stored in flash while no audio is running. Only the host's recording slider controls it — usbpods-max's serial/WebHID control path is not ported. **The USB product ID changed (0x4015 → 0x4215)**: Windows keeps what it learned about a device's audio controls per VID/PID — with the old ID the slider stayed Windows' own software volume and never reached the dongle, and after a range change the old range stayed.
 - **Decoder stack frame cut from 35 KB to under 1 KB**: fdk-aac's `CAacDecoder_DecodeFrame()` declared the scratch channel for coupling-channel elements (which AirPods never send) as locals, so every call reserved ~35 KB of stack. On the Pico, whose main stack is 2 KB, that reached about 30 KB down into the (unused) top of the heap region on every mic frame. The block now lives in a separate non-inlined function.
 - **Watchdog period is 8 s** (upstream: 2 s) — the decoder allocates its heap (originally ~258 KB) in many small chunks at init, and all long-term stability testing was done at this value.
 

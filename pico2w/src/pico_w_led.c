@@ -348,3 +348,27 @@ void read_slot2_mac(uint8_t mac[MAC_LEN]) {
 bool write_slot2_mac(const uint8_t mac[MAC_LEN]) {
     return _write_mac_slot(SLOT2_OFFSET_IN_PAGE, mac);
 }
+
+// ─── MIC BOOST ────────────────────────────────────────────────────────────────
+// Two bytes on the same page as the MACs, past them: a marker, then the dB
+// value. Same offsets as giiyms/usbpods-max. Every writer of this page copies
+// it first, so they keep each other's bytes.
+#include "mic_gain.h"
+
+#define SETTINGS_MAGIC      0x5A
+#define SETTINGS_MAGIC_OFF  16
+#define SETTINGS_GAIN_OFF   17
+
+uint8_t read_mic_gain_flash(void) {
+    const uint8_t *flash_ptr = (const uint8_t *)(XIP_BASE + mac_page_base);
+    if (flash_ptr[SETTINGS_MAGIC_OFF] != SETTINGS_MAGIC) return 0;
+    uint8_t db = flash_ptr[SETTINGS_GAIN_OFF];
+    return db > MIC_GAIN_DB_MAX ? 0 : db;
+}
+
+bool write_mic_gain_flash(uint8_t gain_db) {
+    memcpy(mac_page_buf, (const void *)(XIP_BASE + mac_page_base), FLASH_PAGE_SIZE);
+    mac_page_buf[SETTINGS_MAGIC_OFF] = SETTINGS_MAGIC;
+    mac_page_buf[SETTINGS_GAIN_OFF]  = gain_db;
+    return flash_safe_execute(mac_flash_cb, NULL, 100) == PICO_OK;
+}

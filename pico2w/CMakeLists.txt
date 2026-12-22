@@ -69,6 +69,7 @@ add_executable(${PROJECT_NAME}
     ${COMMON_DIR}/bt/btstack_hci.c
     ${COMMON_DIR}/bt/btstack_aacp.c
     ${COMMON_DIR}/bt/aacp_mic_dec.c
+    ${COMMON_DIR}/mic_gain.c
     src/tinyusb/uac.c
     src/tinyusb/usb_descriptors.c
     src/tinyusb/debug_cdc.c

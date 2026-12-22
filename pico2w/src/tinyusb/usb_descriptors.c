@@ -35,7 +35,13 @@
  *   [MSB]     AUDIO | MIDI | HID | MSC | CDC          [LSB]
  */
 #define _PID_MAP(itf, n)  ( (CFG_TUD_##itf) << (n) )
-#define USB_PID           (0x4000 | _PID_MAP(CDC, 0) | _PID_MAP(MSC, 1) | _PID_MAP(HID, 2) | \
+// 0x4200 (was 0x4000): the mic feature unit was added to the audio control
+// descriptor. Windows keeps what it learned about the audio controls the first
+// time it saw a VID/PID - both whether a feature unit exists and its dB
+// range - so the base must change whenever either does. Seen on Windows 11:
+// with the old PID the recording slider stayed Windows' own software volume,
+// and after a range change the old range stayed.
+#define USB_PID           (0x4200 | _PID_MAP(CDC, 0) | _PID_MAP(MSC, 1) | _PID_MAP(HID, 2) | \
     _PID_MAP(MIDI, 3) | _PID_MAP(AUDIO, 4) | _PID_MAP(VENDOR, 5) )
 
 //--------------------------------------------------------------------+

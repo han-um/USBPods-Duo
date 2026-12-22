@@ -32,4 +32,9 @@ bool write_slot1_mac(const uint8_t mac[MAC_LEN]);
 void read_slot2_mac(uint8_t mac[MAC_LEN]);
 bool write_slot2_mac(const uint8_t mac[MAC_LEN]);
 
+// --- Persistent mic boost (mic_gain.c) ---
+// Stored boost in dB; 0 when nothing valid is stored.
+uint8_t read_mic_gain_flash(void);
+bool    write_mic_gain_flash(uint8_t gain_db);
+
 #endif // USBPODS_BOARD_H

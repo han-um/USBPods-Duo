@@ -6,6 +6,7 @@
 #include "btstack_hci.h"
 #include "btstack_aacp.h"
 #include "aacp_mic_dec.h"
+#include "mic_gain.h"
 
 #include <stdio.h>
 #include "pico/stdlib.h"
@@ -278,6 +279,8 @@ int main() {
     // many chunks from this loop, and long-term testing was done at this value.
     watchdog_enable(8000, true);
 
+    mic_gain_init();
+
     bool dec_init_done = false;
     while (1) {
         watchdog_update();  // feed the watchdog
@@ -320,6 +323,11 @@ int main() {
             dec_init_done = true;
             aacp_mic_dec_init();
         }
+
+        // Store a changed mic boost, but not while audio runs: the flash
+        // erase stalls everything for tens of ms.
+        mic_gain_persist_task(to_ms_since_boot(get_absolute_time()),
+                              !aacp_mic_active() && !check_is_streaming());
         sleep_ms(50);
     }
 
