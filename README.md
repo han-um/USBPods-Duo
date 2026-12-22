@@ -81,10 +81,10 @@ Pairing and buttons work as in upstream:
 
 New functionality:
 
-- `src/btstack/btstack_aacp.{c,h}` — **AACP channel** (L2CAP PSM 0x1001): init handshake, mic START/STOP, and demuxing of the type-0x58 audio SDUs into AAC-ELD access units. Ported from librepods.
-- `src/btstack/aacp_mic_dec.{c,h}` — **AAC-ELD mic decoder** (fdk-aac, mono 480-sample frames, 64 kHz) feeding a lock-free PCM ring.
-- `src/tinyusb/usb_descriptors.h`, `uac.c` — **USB microphone**: UAC2 input terminal + streaming interface + async isochronous IN endpoint, 16-bit mono 64 kHz with its own fixed clock entity (the speaker stays at 48 kHz). Opening/closing the recording stream (alt setting) is what starts/stops the AirPods mic.
-- `src/tinyusb/debug_cdc.{c,h}` — **debug console**: printf goes into an interrupt-safe ring buffer drained over a CDC-ACM serial port. Replaces UART logging (see below).
+- `common/bt/btstack_aacp.{c,h}` — **AACP channel** (L2CAP PSM 0x1001): init handshake, mic START/STOP, and demuxing of the type-0x58 audio SDUs into AAC-ELD access units. Ported from librepods.
+- `common/bt/aacp_mic_dec.{c,h}` — **AAC-ELD mic decoder** (fdk-aac, mono 480-sample frames, 64 kHz) feeding a lock-free PCM ring.
+- `pico2w/src/tinyusb/usb_descriptors.h`, `uac.c` — **USB microphone**: UAC2 input terminal + streaming interface + async isochronous IN endpoint, 16-bit mono 64 kHz with its own fixed clock entity (the speaker stays at 48 kHz). Opening/closing the recording stream (alt setting) is what starts/stops the AirPods mic.
+- `pico2w/src/tinyusb/debug_cdc.{c,h}` — **debug console**: printf goes into an interrupt-safe ring buffer drained over a CDC-ACM serial port. Replaces UART logging (see below).
 - SDP now advertises an Apple Device ID record (vendor 0x004C) — several AACP features are gated on it.
 
 Fixes and behavioral changes (all of these bit us during development):
@@ -95,13 +95,15 @@ Fixes and behavioral changes (all of these bit us during development):
 - **Duplicate HCI event-handler registration fixed** (two handlers shared one registration struct; only the last one ever ran).
 - **Button actions moved out of IRQ context.** BOOTSEL button handling called BTstack APIs from a timer IRQ, which can deadlock against the async-context lock; presses are now latched and executed from the main loop.
 - **Automatic reconnect and dual-connect reclaim** (ported from [giiyms/usbpods-max](https://github.com/giiyms/usbpods-max)). The dongle used to stay disconnected until the button was pressed whenever the AirPods dropped the link or an iPhone took the stream. It now reconnects on its own with backoff after the A2DP signaling channel drops or a connect fails, reconnects when the PC opens the speaker stream, and — while the PC is actually playing — takes the stream back after an iPhone steals it (re-claiming AACP ownership first). If the AirPods report that the other device owns the stream, it backs off until PC playback is started again. The send-failure recovery also no longer closes and reopens the AAC-ELD encoder on every stall.
-- **USB media keys** (ported from [giiyms/usbpods-max](https://github.com/giiyms/usbpods-max)). The dongle now also enumerates as a HID Consumer Control device (`src/hid_consumer.{c,h}`), so it can press Play/Pause on the PC: taking the AirPods out pauses PC playback and putting them back resumes it (only if the dongle paused it), stem presses map to play/pause (single), next (double) and previous (triple), and when an iPhone steals the stream the PC player is paused and resumed once the stream is back. Adding the HID interface changes the USB product ID, so Windows sets the dongle up as a new device once.
+- **USB media keys** (ported from [giiyms/usbpods-max](https://github.com/giiyms/usbpods-max)). The dongle now also enumerates as a HID Consumer Control device (`pico2w/src/hid_consumer.{c,h}`), so it can press Play/Pause on the PC: taking the AirPods out pauses PC playback and putting them back resumes it (only if the dongle paused it), stem presses map to play/pause (single), next (double) and previous (triple), and when an iPhone steals the stream the PC player is paused and resumed once the stream is back. Adding the HID interface changes the USB product ID, so Windows sets the dongle up as a new device once.
 - **A2DP jitter-buffer pool trimmed from 24 to 8 slots** (96 KB → 32 KB static RAM) and fdk-aac's decoder work buffers reduced from 8-channel to 2-channel size, to fit the mic decoder in RAM. The AirPods path uses 6 slots and is unaffected; other codecs get a shallower buffer.
 - **Mic decoder heap trimmed further** (not yet measured on hardware): fdk-aac's output limiter is created for 2 channels at 64 kHz instead of 8 channels at 96 kHz, and the transport input buffer is 2 KB instead of 32 KB. By the buffer sizes in the source this frees roughly 70 KB of the ~258 KB quoted above; the `[DEC] heap before/after` log lines show the real figure.
 - **Watchdog period is 8 s** (upstream: 2 s) — the decoder allocates ~258 KB in many small chunks at init, and all long-term stability testing was done at this value.
 
 
 ## Building from source
+
+Repository layout: `common/` holds the board-independent Bluetooth code, `3rd-party/` the codecs, and `pico2w/` everything specific to the Pico 2 W build (CMake project, USB code, board code, SDK patch).
 
 Prerequisites: [pico-sdk](https://github.com/raspberrypi/pico-sdk) **2.1.1** (with `btstack`, `tinyusb`, `cyw43-driver`, `lwip`, `mbedtls` submodules), CMake, Ninja, an `arm-none-eabi` GCC toolchain (14.2.Rel1 was used), and picotool.
 
@@ -112,7 +114,7 @@ pico-sdk 2.1.1 bundles TinyUSB 0.18.0, which has a spurious `panic("ep %02X was 
 A ready-made patch is included in this repository:
 
 ```sh
-git -C "$PICO_SDK_PATH/lib/tinyusb" apply /path/to/this/repo/patches/tinyusb-0.18-rp2350-panic-fix.patch
+git -C "$PICO_SDK_PATH/lib/tinyusb" apply /path/to/this/repo/pico2w/patches/tinyusb-0.18-rp2350-panic-fix.patch
 ```
 
 **The firmware builds fine without this patch — and then crashes at runtime.** Don't skip it. (If you build with the Raspberry Pi Pico VS Code extension, the same patch must be applied to the extension's copy of the SDK.)
@@ -121,11 +123,11 @@ git -C "$PICO_SDK_PATH/lib/tinyusb" apply /path/to/this/repo/patches/tinyusb-0.1
 
 ```sh
 export PICO_SDK_PATH=/path/to/pico-sdk
-cmake -S . -B build -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+cmake -S pico2w -B build -G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build build
 ```
 
-The output is `build/PicoW_USB_BT_Audio.uf2`. The board (`pico2_w`) is set in `CMakeLists.txt`. The `CMAKE_POLICY_VERSION_MINIMUM` flag is needed with CMake 4.x, which otherwise rejects the older minimum-version declarations in the bundled ldacBT.
+The output is `build/PicoW_USB_BT_Audio.uf2`. The board (`pico2_w`) is set in `pico2w/CMakeLists.txt`. The `CMAKE_POLICY_VERSION_MINIMUM` flag is needed with CMake 4.x, which otherwise rejects the older minimum-version declarations in the bundled ldacBT.
 
 
 ## License

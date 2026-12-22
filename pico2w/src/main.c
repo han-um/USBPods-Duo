@@ -2,10 +2,10 @@
 #include "pico/stdlib.h"
 #include "btstack_run_loop.h"
 
-#include "btstack/btstack_avdtp_source.h"
-#include "btstack/btstack_hci.h"
-#include "btstack/btstack_aacp.h"
-#include "btstack/aacp_mic_dec.h"
+#include "btstack_avdtp_source.h"
+#include "btstack_hci.h"
+#include "btstack_aacp.h"
+#include "aacp_mic_dec.h"
 
 #include <stdio.h>
 #include "pico/stdlib.h"

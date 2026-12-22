@@ -32,8 +32,8 @@
  #include "debug_cdc.h"
  #include "../hid_consumer.h"
 
- #include "../btstack/btstack_avdtp_source.h"
- #include "../btstack/aacp_mic_dec.h"
+ #include "btstack_avdtp_source.h"
+ #include "aacp_mic_dec.h"
  #include "pico/flash.h"
 
 

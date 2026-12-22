@@ -45,7 +45,11 @@ pico_sdk_init()
 
 
 # FDK-AAC (encoder only)
-set(FDK_DIR ${CMAKE_CURRENT_LIST_DIR}/3rd-party/fdk-aac)
+# Layout: <repo>/common = board-independent code, <repo>/3rd-party = codecs,
+# <repo>/pico2w = this Pico 2 W build.
+set(REPO_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
+set(COMMON_DIR ${REPO_ROOT}/common)
+set(FDK_DIR ${REPO_ROOT}/3rd-party/fdk-aac)
 set(FDK_BUILD_DIR ${CMAKE_BINARY_DIR}/fdk-aac)
 
 
@@ -61,10 +65,10 @@ set(BTSTACK_3RD_PARTY_PATH ${PICO_SDK_PATH}/lib/btstack/3rd-party)
 add_executable(${PROJECT_NAME}
     src/main.c
     src/pico_w_led.c
-    src/btstack/btstack_avdtp_source.c
-    src/btstack/btstack_hci.c
-    src/btstack/btstack_aacp.c
-    src/btstack/aacp_mic_dec.c
+    ${COMMON_DIR}/bt/btstack_avdtp_source.c
+    ${COMMON_DIR}/bt/btstack_hci.c
+    ${COMMON_DIR}/bt/btstack_aacp.c
+    ${COMMON_DIR}/bt/aacp_mic_dec.c
     src/tinyusb/uac.c
     src/tinyusb/usb_descriptors.c
     src/tinyusb/debug_cdc.c
@@ -75,11 +79,14 @@ add_executable(${PROJECT_NAME}
 # Including header files directly from project directory
 target_include_directories(${PROJECT_NAME} PRIVATE
     ${CMAKE_CURRENT_LIST_DIR}
+    ${CMAKE_CURRENT_LIST_DIR}/src
+    ${CMAKE_CURRENT_LIST_DIR}/src/tinyusb
+    ${COMMON_DIR}/bt
 )
 
 
 target_include_directories(${PROJECT_NAME} PRIVATE
-        3rd-party/fdk-aac
+        ${FDK_DIR}
 )
 
 

@@ -56,8 +56,8 @@
 #include "host_session_wake.h"
 #include "classic/device_id_server.h"
 
-#include "../pico_w_led.h"
-#include "../hid_consumer.h"
+#include "pico_w_led.h"
+#include "hid_consumer.h"
 
 #define HAVE_AAC_FDK
 

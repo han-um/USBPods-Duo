@@ -8,3 +8,5 @@
 
 # build folder
 /build*
+/pico2w/build*
+/bl616/build*

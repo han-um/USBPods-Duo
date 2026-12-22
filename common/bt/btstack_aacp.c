@@ -26,7 +26,7 @@
 #include "aacp_mic_dec.h"
 #include "btstack_avdtp_source.h"
 #include "aacp_ear.h"
-#include "../hid_consumer.h"
+#include "hid_consumer.h"
 
 #define AACP_PSM              0x1001
 // Requested local MTU. BTstack clamps this to l2cap_max_mtu() =
