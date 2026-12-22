@@ -291,7 +291,7 @@ TRANSPORTDEC_ERROR adtsRead_DecodeHeader(HANDLE_ADTS pAdts,
           FDKpushBack(hBs, adtsHeaderLength);
 
           if ((cmp_buffer_fullness + adtsHeaderLength) >
-              (((8192 * 4) << 3) - 7)) {
+              (((2048) /* USBPods: matches USBPODS_TPDEC_INBUF_SIZE in tpdec_lib.cpp */ << 3) - 7)) {
             return TRANSPORTDEC_SYNC_ERROR;
           } else {
             return TRANSPORTDEC_NOT_ENOUGH_BITS;

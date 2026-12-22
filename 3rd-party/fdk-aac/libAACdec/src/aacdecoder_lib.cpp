@@ -1037,9 +1037,13 @@ LINKSPEC_CPP HANDLE_AACDECODER aacDecoder_Open(TRANSPORT_TYPE transportFmt,
     goto bail;
   }
 
+  /* USBPods: limiter sized for (2) channels at 64 kHz instead of (8) at
+   * 96 kHz (delay line ~52KB -> ~11.5KB of heap). Matches the 2-channel cap
+   * in CAacDecoder_Init; the mic stream is ELD mono at 64 kHz. A stream
+   * above 64 kHz would make pcmLimiter_SetSampleRate() fail. */
   aacDec->hLimiter =
       pcmLimiter_Create(TDL_ATTACK_DEFAULT_MS, TDL_RELEASE_DEFAULT_MS,
-                        (FIXP_DBL)MAXVAL_DBL, (8), 96000);
+                        (FIXP_DBL)MAXVAL_DBL, (2), 64000);
   if (NULL == aacDec->hLimiter) {
     err = -1;
     goto bail;
