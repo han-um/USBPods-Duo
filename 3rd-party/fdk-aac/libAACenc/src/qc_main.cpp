@@ -244,6 +244,10 @@ AAC_ENCODER_ERROR FDKaacEnc_QCOutNew(QC_OUT** phQC, const INT nElements,
     }
 
     for (i = 0; i < nChannels; i++) {
+      if (chInc >= AAC_ENC_DYN_QC_CHANNELS) { /* USBPods: block is 2 slots */
+        ErrorStatus = AAC_ENC_NO_MEMORY;
+        goto QCOutNew_bail;
+      }
       phQC[n]->pQcOutChannels[i] = GetRam_aacEnc_QCchannel(chInc, dynamic_RAM);
       if (phQC[n]->pQcOutChannels[i] == NULL) {
         ErrorStatus = AAC_ENC_NO_MEMORY;

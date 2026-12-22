@@ -198,7 +198,11 @@ struct AAC_ENC {
  +++++++++++++++++++++++++++++++++++++++++++++++++++++
 */
 
-#define BUF_SIZE_0 (ALIGN_SIZE(sizeof(QC_OUT_CHANNEL)) * (8))
+/* USBPods: QC_OUT_CHANNEL slots in the dynamic RAM block. Upstream reserves
+   (8) (~76 KB); this firmware only ever opens the encoder for stereo, so 2
+   (~19 KB) is enough. FDKaacEnc_QCOutNew() refuses more channels than this. */
+#define AAC_ENC_DYN_QC_CHANNELS (2)
+#define BUF_SIZE_0 (ALIGN_SIZE(sizeof(QC_OUT_CHANNEL)) * AAC_ENC_DYN_QC_CHANNELS)
 #define BUF_SIZE_1                                                           \
   (ALIGN_SIZE(maxSize(maxSize(sizeof(PSY_DYNAMIC),                           \
                               (BIT_LOOK_UP_SIZE + MERGE_GAIN_LOOK_UP_SIZE)), \
