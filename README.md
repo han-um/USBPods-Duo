@@ -49,7 +49,7 @@ Please read this before using or building:
 
 - **Board: Raspberry Pi Pico 2 W only.** The AAC-ELD mic decoder needs ~258 KB of heap on top of the encoder's ~122 KB; the whole audio path fits in the RP2350's 520 KB SRAM with roughly 55 KB to spare. It cannot fit on the original Pico W (RP2040, 264 KB), and no other board has been tried.
 - **Earbuds: tested with AirPods Pro 3 only.** The AACP byte sequences come from librepods and may work on other recent AirPods models, but none have been tested.
-- **Codecs: the AirPods path (AAC-ELD) is the only tested path.** Upstream also supports LDAC / AAC / SBC sinks; that code is still present but untested in this fork, and its jitter buffer was shortened to free RAM for the decoder (see *What changed*), so behavior may differ from upstream. The purpose of this fork is AirPods 2-way audio, nothing else.
+- **Codecs: the AirPods path (AAC-ELD) is the only tested path.** Upstream also supports LDAC / AAC / SBC sinks. LDAC has been removed from this fork to save flash (LDAC-capable earbuds fall back to AAC or SBC); the AAC / SBC code is still present but untested, and its jitter buffer was shortened to free RAM for the decoder (see *What changed*), so behavior may differ from upstream. The purpose of this fork is AirPods 2-way audio, nothing else.
 - Windows 11 was the only tested host OS. The device is a standard USB Audio Class 2 composite, so other OSes should work, but are untested.
 
 
@@ -133,6 +133,7 @@ This fork as a whole is distributed under the **GNU General Public License v3.0*
 
 - Code inherited from upstream USBPods-Pico2W remains under the **Apache License 2.0** ([LICENSE.Apache-2.0](LICENSE.Apache-2.0)); original file headers are retained.
 - Third-party components keep their own licenses:
+  - The LDAC sources under `3rd-party/ldacBT` are kept for reference but are no longer compiled into the firmware:
   - [libldac](https://android.googlesource.com/platform/external/libldac) — Apache-2.0, © Sony Corporation. Note Sony's [LDAC certification requirement](https://www.sony.net/Products/LDAC/aosp/) for products.
   - [ldacBT](https://github.com/EHfive/ldacBT) — Apache-2.0, © Huang-Huang Bao
   - [FDK AAC](https://github.com/mstorsjo/fdk-aac) — Software License for the Fraunhofer FDK AAC Codec Library for Android (see `3rd-party/fdk-aac/NOTICE`)

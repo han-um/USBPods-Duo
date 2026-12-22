@@ -40,8 +40,8 @@ project(PicoW_USB_BT_Audio C CXX ASM)
 pico_sdk_init()
 
 
-#LDAC https://github.com/EHfive/ldacBT
-add_subdirectory(3rd-party/ldacBT)
+# LDAC (3rd-party/ldacBT) is no longer built: the AirPods path is AAC-ELD and
+# other sinks fall back to AAC / SBC.
 
 
 # FDK-AAC (encoder only)
@@ -79,8 +79,6 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 
 
 target_include_directories(${PROJECT_NAME} PRIVATE
-        3rd-party/ldacBT/libldac/inc
-        3rd-party/ldacBT/libldac/abr/inc
         3rd-party/fdk-aac
 )
 
@@ -88,7 +86,6 @@ target_include_directories(${PROJECT_NAME} PRIVATE
 # Link the Project to extra libraries
 target_link_libraries(PicoW_USB_BT_Audio
 pico_stdlib
-pico_btstack_ble
 pico_btstack_classic
 pico_btstack_cyw43
 pico_cyw43_arch_threadsafe_background
@@ -97,8 +94,6 @@ pico_multicore
 tinyusb_device
 tinyusb_board
 fdk-aac
-ldacBT_enc
-ldacBT_abr
 )
 
 # Drop the blocking UART stdout path entirely. UART writes stall the calling
@@ -113,9 +108,6 @@ target_compile_definitions(PicoW_USB_BT_Audio PRIVATE
     # malloc failure must return NULL (fdk-aac handles it and we log it), not
     # panic()+halt — an OOM halt froze USB enumeration and looked like a brick.
     PICO_MALLOC_PANIC=0
-
-    # must enable on rp2040 & 330kbps(MQ)
-    #LDAC_SOFT_FLOAT=OFF
 )
 
 # Export binaries like hex, bin, and uf2 files.

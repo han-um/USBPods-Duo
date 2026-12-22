@@ -61,12 +61,6 @@
 
 #define HAVE_AAC_FDK
 
-#define HAVE_LDAC_ENCODER
-#include <ldacBT.h>
-
-#define A2DP_CODEC_VENDOR_ID_SONY 0x12d
-#define A2DP_SONY_CODEC_LDAC 0xaa
-
 #define A2DP_CODEC_VENDOR_ID_APPLE 0x004C
 #define A2DP_APPLE_CODEC_AAC_ELD 0x8001
 
@@ -108,14 +102,6 @@ typedef struct {
 } avdtp_media_codec_configuration_sbc_t;
 
 
-typedef struct {
-    int reconfigure;
-    int channel_mode;
-    int num_channels;
-    int num_samples;
-    int sampling_frequency;
-} avdtp_media_codec_configuration_ldac_t;
-
 
 #ifdef HAVE_BTSTACK_STDIN
 
@@ -144,10 +130,6 @@ typedef struct {
     uint8_t volume;
 }  a2dp_media_sending_context_t;
 
-
-#ifdef HAVE_LDAC_ENCODER
-HANDLE_LDAC_BT handleLDAC;
-#endif
 
 
 #ifdef HAVE_AAC_FDK
@@ -211,7 +193,6 @@ static struct {
 // setup stream endpoints
 
 avdtp_stream_endpoint_t * stream_endpoint_sbc;
-avdtp_stream_endpoint_t * stream_endpoint_ldac;
 avdtp_stream_endpoint_t * stream_endpoint_aac;
 avdtp_stream_endpoint_t * stream_endpoint_aaceld;
 
@@ -238,14 +219,6 @@ static const uint8_t media_sbc_codec_capabilities[] = {
     2, 53
 };
 
-
-static uint8_t media_ldac_codec_capabilities[] = {
-        0x2D, 0x1, 0x0, 0x0,
-        0xAA, 0,
-        0x30,  // 0x20 (44100) | 0x10 (48000)
-        0x01,
-        0x1
-};
 
 #ifdef HAVE_AAC_FDK
 static uint8_t media_aac_codec_capabilities[] = {
@@ -281,9 +254,7 @@ static uint8_t media_aaceld_codec_capabilities[] = {
 
 // configurations for local stream endpoints
 static uint8_t local_stream_endpoint_sbc_media_codec_configuration[4];
-static uint8_t local_stream_endpoint_ldac_media_codec_configuration[9];
 static uint8_t local_stream_endpoint_aaceld_media_codec_configuration[14];
-static avdtp_media_codec_configuration_ldac_t ldac_configuration;
 
 #ifdef HAVE_AAC_FDK
 static uint8_t local_stream_endpoint_aac_media_codec_configuration[6];
@@ -392,19 +363,6 @@ static void a2dp_demo_send_media_packet_aaceld(void) {
     media_tracker.codec_num_frames = 0;
 }
 
-static void a2dp_demo_send_media_packet_ldac(void) {
-
-    uint8_t num_frames = media_tracker.codec_num_frames;
-    media_tracker.codec_storage[0] = num_frames; // frames in first byte
-
-    a2dp_source_stream_send_media_payload_rtp(media_tracker.avdtp_cid, media_tracker.local_seid, 0, media_tracker.rtp_timestamp, &media_tracker.codec_storage[0], media_tracker.codec_storage_count);
-    media_tracker.rtp_timestamp += num_frames * LDACBT_ENC_LSU;
-
-    media_tracker.codec_storage_count = 0;
-    media_tracker.codec_ready_to_send = 0;
-    media_tracker.codec_num_frames = 0;
-}
-
 
 static uint32_t get_vendor_id(const uint8_t *codec_info) {
     uint32_t vendor_id = 0;
@@ -437,9 +395,7 @@ static void a2dp_demo_send_media_packet(void) {
             local_cap = sc.local_stream_endpoint->sep.capabilities.media_codec;
             uint32_t local_vendor_id = get_vendor_id(local_cap.media_codec_information);
             uint16_t local_codec_id = get_codec_id(local_cap.media_codec_information);
-            if (local_vendor_id == A2DP_CODEC_VENDOR_ID_SONY && local_codec_id == A2DP_SONY_CODEC_LDAC)
-                a2dp_demo_send_media_packet_ldac();
-            else if (local_vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && local_codec_id == A2DP_APPLE_CODEC_AAC_ELD)
+            if (local_vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && local_codec_id == A2DP_APPLE_CODEC_AAC_ELD)
                 a2dp_demo_send_media_packet_aaceld();
             break;
         default:
@@ -579,7 +535,6 @@ bool avdtp_take_usb_reconnect_request(void) {
     usb_reconnect_req = false;
     return true;
 }
-static bool have_ldac_codec_capabilities = false;
 static bool have_aaceld_codec_capabilities = false;
 bd_addr_t cur_active_device;
 
@@ -1013,37 +968,6 @@ static int fill_sbc_audio_buffer(a2dp_media_sending_context_t * context){
     return total_num_bytes_read;
 }
 
-static int a2dp_demo_fill_ldac_audio_buffer(a2dp_media_sending_context_t *context) {
-    int          total_samples_read                = 0;
-    unsigned int num_audio_samples_per_ldac_buffer = LDACBT_ENC_LSU;
-    int          consumed;
-    int          encoded = 0;
-    int          frames;
-
-    // reserve first byte for number of frames
-    if (context->codec_storage_count == 0)
-        context->codec_storage_count = 1;
-
-    while (context->samples_ready >= num_audio_samples_per_ldac_buffer && encoded == 0) {
-
-        uint8_t slot_idx;
-        if (!audio_slot_pop(&slot_idx)) break;
-
-        if (ldacBT_encode(handleLDAC, slot_pool[slot_idx].data, &consumed, &context->codec_storage[context->codec_storage_count], &encoded, &frames) != 0) {
-            printf("LDAC encoding error: %d\n", ldacBT_get_error_code(handleLDAC));
-        }
-        consumed = consumed / (2 * ldac_configuration.num_channels);
-        total_samples_read += consumed;
-        context->codec_storage_count += encoded;
-        context->codec_num_frames += frames;
-        context->samples_ready -= consumed;
-
-        audio_slot_release(slot_idx);
-    }
-
-    return total_samples_read;
-}
-
 
 #ifdef HAVE_AAC_FDK
 
@@ -1264,19 +1188,8 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
             uint32_t local_vendor_id = get_vendor_id(local_cap.media_codec_information);
             uint16_t local_codec_id = get_codec_id(local_cap.media_codec_information);
 
-            // LDAC
-            if (local_vendor_id == A2DP_CODEC_VENDOR_ID_SONY && local_codec_id == A2DP_SONY_CODEC_LDAC) {
-                if (context->codec_ready_to_send)
-                    return;
-                a2dp_demo_fill_ldac_audio_buffer(context);
-
-                if (context->codec_storage_count > 1) {
-                    context->codec_ready_to_send = 1;
-                    a2dp_source_stream_endpoint_request_can_send_now(context->avdtp_cid, context->local_seid);
-                }
-            }
             // Apple AAC-ELD: encode on Core 0 (FDK-AAC not safe for Core 1)
-            else if (local_vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && local_codec_id == A2DP_APPLE_CODEC_AAC_ELD) {
+            if (local_vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && local_codec_id == A2DP_APPLE_CODEC_AAC_ELD) {
                 fill_aac_audio_buffer(context);
 
                 if (context->codec_num_frames >= 3 ||
@@ -1296,7 +1209,7 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
 static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context){
 
     // AAC-ELD: max 986 bytes per RTP payload (Apple negotiated limit)
-    // AAC-LC/SBC/LDAC: 656 bytes
+    // AAC-LC/SBC: 656 bytes
     if (cur_codec == 4) {
         context->max_media_payload_size = 986;
     } else {
@@ -1403,39 +1316,6 @@ static int convert_aac_vbr(int vbr) {
 }
 #endif
 
-static int convert_ldac_sampling_frequency(uint8_t frequency_bitmap) {
-    switch (frequency_bitmap) {
-    case 1 << 0:
-        return 192000;
-    case 1 << 1:
-        return 176400;
-    case 1 << 2:
-        return 96000;
-    case 1 << 3:
-        return 88200;
-    case 1 << 4:
-        return 48000;
-    case 1 << 5:
-        return 44100;
-    default:
-        printf("invalid ldac sampling frequency %d\n", frequency_bitmap);
-        return 0;
-    }
-}
-
-static int convert_ldac_num_channels(uint8_t channel_mode) {
-    switch (channel_mode) {
-    case 1 << 0: // stereo
-    case 1 << 1: // dual channel
-        return 2;
-    case 1 << 2:
-        return 1;
-    default:
-        printf("error ldac channel mode\n");
-        return 0;
-    }
-}
-
 static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size){
     if (packet_type != HCI_EVENT_PACKET) return;
     if (hci_event_packet_get_type(packet) != HCI_EVENT_AVDTP_META) return;
@@ -1487,7 +1367,6 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             // seid selected per argv
             num_remote_seps = 0;
             selected_remote_sep_index = 0;
-            have_ldac_codec_capabilities = false;
             have_aaceld_codec_capabilities = false;
             finish_setup_aac = false;
             status = avdtp_source_discover_stream_endpoints(media_tracker.avdtp_cid);
@@ -1692,12 +1571,7 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             remote_seps[local_remote_seid_index].vendor_id = vendor_id;
             remote_seps[local_remote_seid_index].codec_id = codec_id;
 
-            if (vendor_id == A2DP_CODEC_VENDOR_ID_SONY && codec_id == A2DP_SONY_CODEC_LDAC)
-            {
-                have_ldac_codec_capabilities = true;
-                printf("CAPABILITY - LDAC, remote seid %u\n", remote_seid);
-            }
-            else if (vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && codec_id == A2DP_APPLE_CODEC_AAC_ELD)
+            if (vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && codec_id == A2DP_APPLE_CODEC_AAC_ELD)
             {
                 have_aaceld_codec_capabilities = true;
                 printf("CAPABILITY - Apple AAC-ELD, remote seid %u\n", remote_seid);
@@ -1886,49 +1760,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             vendor_id = get_vendor_id(codec_info);
             codec_id = get_codec_id(codec_info);
 
-            // LDAC
-            if (vendor_id == A2DP_CODEC_VENDOR_ID_SONY && codec_id == A2DP_SONY_CODEC_LDAC) {
-
-                ldac_configuration.reconfigure = a2dp_subevent_signaling_media_codec_other_configuration_get_reconfigure(packet);
-                ldac_configuration.sampling_frequency = codec_info[6];
-                ldac_configuration.channel_mode = codec_info[7];
-                //ldac_configuration.sampling_frequency = 44100;
-                ldac_configuration.sampling_frequency = convert_ldac_sampling_frequency(ldac_configuration.sampling_frequency);
-                //ldac_configuration.num_channels = convert_ldac_num_channels(ldac_configuration.channel_mode);
-                ldac_configuration.num_channels = 2;
-
-                printf("A2DP Source: Received LDAC configuration! Sampling frequency: %d, channel mode: %d channels: %d\n",
-                        ldac_configuration.sampling_frequency, ldac_configuration.channel_mode, ldac_configuration.num_channels);
-
-                handleLDAC = ldacBT_get_handle();
-                if (handleLDAC == NULL) {
-                    printf("Failed to get LDAC handle\n");
-                    break;
-                }
-
-                // init ldac encoder
-                int mtu = 1536; // minimal required mtu
-                if (ldacBT_init_handle_encode(handleLDAC, mtu, LDACBT_EQMID_SQ, ldac_configuration.channel_mode,
-                            LDACBT_SMPL_FMT_S16, ldac_configuration.sampling_frequency) == -1) {
-                    printf("Couldn't initialize LDAC encoder: %d\n", ldacBT_get_error_code(handleLDAC));
-                    break;
-                }
-                // HQ -> audio_timer_interval = 1
-                // SQ -> audio_timer_interval <= 5
-                // MQ -> audio_timer_interval <= 10
-                audio_timer_interval = 1;
-                current_sample_rate = ldac_configuration.sampling_frequency;
-                printf("current LDAC sampling rate is %d \n", current_sample_rate);
-
-                audio_slot_queue_configure_with_count(LDACBT_ENC_LSU, AUDIO_SLOT_COUNT_LDAC);
-
-                cur_codec = 3;
-
-                avdtp_source_open_stream(media_tracker.avdtp_cid, media_tracker.local_seid, media_tracker.remote_seid);
-
-            }
             // Apple AAC-ELD
-            else if (vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && codec_id == A2DP_APPLE_CODEC_AAC_ELD) {
+            if (vendor_id == A2DP_CODEC_VENDOR_ID_APPLE && codec_id == A2DP_APPLE_CODEC_AAC_ELD) {
                 printf("A2DP Source: Received Apple AAC-ELD configuration!\n");
                 printf("  raw config bytes: ");
                 uint16_t config_info_len = a2dp_subevent_signaling_media_codec_other_configuration_get_media_codec_information_len(packet);
@@ -2164,7 +1997,6 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             a2dp_is_connected_flag = false;
             cur_capability = 0;
             set_led_mode_off();
-            have_ldac_codec_capabilities = false;
             have_aaceld_codec_capabilities = false;
             finish_setup_aac = false;
             is_streaming = false;
@@ -2225,12 +2057,13 @@ static void show_usage(void){
     printf("A      - abort stream         for remote seid %u\n", media_tracker.remote_seid);
     printf("S      - stop stream          for remote seid %u\n", media_tracker.remote_seid);
     printf("P      - suspend stream       for remote seid %u\n", media_tracker.remote_seid);
-    printf("l      - set up ladc          for remote seid %u\n", media_tracker.remote_seid);
     printf("u      - set up sbc           for remote seid %u\n", media_tracker.remote_seid);
     printf("Ctrl-c - exit\n");
     printf("---\n");
 }
 
+
+#endif // HAVE_BTSTACK_STDIN
 
 void set_bt_volume(int16_t val){
     media_tracker.volume = (val*2 + 100) * 127 / 100;
@@ -2238,6 +2071,7 @@ void set_bt_volume(int16_t val){
     //printf("(via set usb volume) %d%% (%d)\n",  media_tracker.volume * 100 / 127,  media_tracker.volume);
 }
 
+#ifdef HAVE_BTSTACK_STDIN
 static void stdin_process(char cmd){
     uint8_t status = ERROR_CODE_SUCCESS;
     is_cmd_triggered_localy = 1;
@@ -2367,11 +2201,6 @@ static void stdin_process(char cmd){
         case 'X':
             printf("Stop streaming\n");
             status = (media_tracker.avdtp_cid, media_tracker.local_seid);
-            break;
-
-        case 'l':
-            printf("Setting Up  ldac\n");
-            status = set_ldac_configuration();
             break;
 
         case 'v':
@@ -2541,86 +2370,6 @@ static int setup_aac_configuration(){
 
 
 
-static int set_ldac_configuration(){
-    int ladc_num = -1;
-    if (num_remote_seps == 0){
-        printf("Remote Stream Endpoints not discovered yet, please discover stream endpoints first\n");
-        return -1;
-    }
-    for (int i = 0; i < num_remote_seps; i++){
-        if (remote_seps[i].vendor_id == A2DP_CODEC_VENDOR_ID_SONY && remote_seps[i].codec_id == A2DP_SONY_CODEC_LDAC){
-            printf("found LDAC!!! Remote Stream Endpoints ID is %d\n", i);
-            selected_remote_sep_index = i;
-            ladc_num = i;
-            break;
-        }
-    }
-
-    if (ladc_num < 0){
-        printf("not found LDAC!!!\n");
-        return -1;
-    }
-
-    avdtp_media_codec_type_t codec_type = remote_seps[ladc_num].sep.capabilities.media_codec.media_codec_type;
-    if (codec_type == AVDTP_CODEC_NON_A2DP) {
-        const uint8_t * packet = remote_seps[ladc_num].media_codec_event;
-        const uint8_t *media_info = a2dp_subevent_signaling_media_codec_other_capability_get_media_codec_information(packet);
-    } else {
-        printf("LDAC codec unmatch!!!\n");
-        return -1;
-    }
-
-    // - LDAC endpoint
-    stream_endpoint_ldac = a2dp_source_create_stream_endpoint(AVDTP_AUDIO, AVDTP_CODEC_NON_A2DP, (uint8_t *) media_ldac_codec_capabilities, sizeof(media_ldac_codec_capabilities), (uint8_t*) local_stream_endpoint_ldac_media_codec_configuration, sizeof(local_stream_endpoint_ldac_media_codec_configuration));
-    btstack_assert(stream_endpoint_ldac != NULL);
-    stream_endpoint_ldac->media_codec_configuration_info = local_stream_endpoint_ldac_media_codec_configuration;
-    stream_endpoint_ldac->media_codec_configuration_len  = sizeof(local_stream_endpoint_ldac_media_codec_configuration);
-    avdtp_source_register_delay_reporting_category(avdtp_local_seid(stream_endpoint_ldac));
-
-    sc.local_stream_endpoint = stream_endpoint_ldac;
-
-    // store local seid
-    media_tracker.local_seid  = avdtp_local_seid(sc.local_stream_endpoint);
-    media_tracker.remote_seid = remote_seps[ladc_num].sep.seid;
-
-    // set media configuration
-    sc.local_stream_endpoint->remote_configuration_bitmap = store_bit16(sc.local_stream_endpoint->remote_configuration_bitmap, AVDTP_MEDIA_CODEC, 1);
-    sc.local_stream_endpoint->remote_configuration.media_codec.media_type = AVDTP_AUDIO;
-    sc.local_stream_endpoint->remote_configuration.media_codec.media_codec_type = codec_type;
-
-    media_codec_config_data[0] = 0x2D;
-    media_codec_config_data[1] = 0x1;
-    media_codec_config_data[2] = 0x0;
-    media_codec_config_data[3] = 0x0;  // A2DP_LDAC_VENDOR_ID 0x0000012D
-
-    media_codec_config_data[4] = 0xAA;
-    media_codec_config_data[5] = 0x0;  // A2DP_LDAC_CODEC_ID 0x00AA
-
-    media_codec_config_data[6] = 0x10; // A2DP_LDAC_SAMPLING_FREQ_48000
-
-    media_codec_config_data[7] = 0x01; // A2DP_LDAC_CHANNEL_MODE_STEREO
-
-    // Fixed. See 
-    // https://android.googlesource.com/platform/packages/modules/Bluetooth
-    // system/stack/test/a2dp/media_codec_capabilities_test.cc
-    // media_codec_config_data[8] = 0x0;
-    // media_codec_config_data[9] = 0x0;
-
-    // not 10 
-    media_codec_config_len = 8;
-
-    avdtp_capabilities_t new_configuration;
-    new_configuration.media_codec.media_type = AVDTP_AUDIO;
-    new_configuration.media_codec.media_codec_type = remote_seps[selected_remote_sep_index].sep.capabilities.media_codec.media_codec_type ;
-    new_configuration.media_codec.media_codec_information_len = media_codec_config_len;
-    new_configuration.media_codec.media_codec_information = media_codec_config_data;
-    int status = avdtp_source_set_configuration(media_tracker.avdtp_cid, media_tracker.local_seid, media_tracker.remote_seid, 1 << AVDTP_MEDIA_CODEC, new_configuration);
-
-    printf("Set LADC Connection Result is %d\n", status);
-    return status;
-}
-
-
 static int setup_aaceld_configuration(){
     int aaceld_num = -1;
     if (num_remote_seps == 0){
@@ -2769,11 +2518,9 @@ int set_next_codec(uint8_t num){
     //return 0;
     //return setup_sbc_configuration();
     switch (num){
-        case 0: // AAC-ELD > LDAC > AAC > SBC
+        case 0: // AAC-ELD > AAC > SBC
             if (have_aaceld_codec_capabilities){
                 return setup_aaceld_configuration();
-            } else if (have_ldac_codec_capabilities){
-                return set_ldac_configuration();
             } else {
                 // Check if remote actually has AAC before trying
                 bool have_aac = false;
@@ -2834,10 +2581,7 @@ void start_led_blink(){
         case 2:
             set_led_mode_playing_aac();
             break;
-        case 4:  // AAC-ELD
-            set_led_mode_playing_ldac();
-            break;
-        case 3:
+        case 4:  // AAC-ELD (LED pattern inherited from upstream's hi-res/LDAC mode)
             set_led_mode_playing_ldac();
             break;
         default:

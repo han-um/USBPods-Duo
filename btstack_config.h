@@ -7,8 +7,9 @@
 #define ENABLE_LE_CENTRAL
 #define ENABLE_L2CAP_LE_CREDIT_BASED_FLOW_CONTROL_MODE
 #endif
-#define ENABLE_LOG_INFO
-#define ENABLE_LOG_ERROR
+// ENABLE_LOG_INFO / ENABLE_LOG_ERROR are off: no HCI dump target is registered,
+// so BTstack's internal log strings only cost flash (and CPU to format).
+// Re-enable both when debugging the stack itself.
 #define ENABLE_PRINTF_HEXDUMP
 #define ENABLE_SCO_OVER_HCI
 
@@ -67,7 +68,8 @@
 #define ENABLE_SOFTWARE_AES128
 #define ENABLE_MICRO_ECC_FOR_LE_SECURE_CONNECTIONS
 
-#define HAVE_BTSTACK_STDIN
+// HAVE_BTSTACK_STDIN is off: the UART stdio it read keys from is disabled, so
+// the interactive test menu in btstack_avdtp_source.c was dead code.
 
 // To get the audio demos working even with HCI dump at 115200, this truncates long ACL packets
 //#define HCI_DUMP_STDOUT_MAX_SIZE_ACL 100
