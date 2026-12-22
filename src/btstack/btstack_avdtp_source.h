@@ -37,6 +37,22 @@ bool get_bt_mute();
 
 void set_usb_streaming(bool flag);
 
+// USB speaker alt-setting != 0. Reclaim only fights another host for the
+// AirPods while the USB host is actually using this device as its output.
+// Safe to call from USB callbacks (sets flags only).
+void avdtp_set_usb_speaker_open(bool open);
+
+// True once after the USB host newly asked for the sink (speaker opened or
+// PCM started). The main loop answers it with a2dp_source_reconnect().
+bool avdtp_take_usb_reconnect_request(void);
+
+// Suspend (true) / allow (false) automatic A2DP reconnects.
+void avdtp_reclaim_hold_set(bool hold);
+
+// AACP reported that another host owns the stream: stop sending and do not
+// reclaim until the USB host asks for the sink again.
+void avdtp_dual_connect_note_they_own(void);
+
 bool * get_is_bt_sink_volume_changed_ptr();
 
 int btstack_main(int argc, const char * argv[]);

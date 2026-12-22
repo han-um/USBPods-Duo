@@ -24,6 +24,7 @@ This fork is an experiment in splicing two existing projects together — nearly
 
 - **[USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W)** by wasdwasd0105 — the entire foundation. USB audio, BTstack integration, and especially AAC-ELD A2DP streaming to AirPods on a Pico already worked before this fork added a single line. The mic path also reuses its architecture throughout.
 - **[librepods](https://github.com/librepods-org/librepods)** — the AACP protocol. Specifically [PR #655](https://github.com/librepods-org/librepods/pull/655) by LuanAdemi, which implemented hi-res microphone support on Linux and is what this fork ports (the AACP byte sequences, the 0x58 stream layout, and the decoder configuration are direct translations of it). That PR in turn stands on the librepods community's accumulated reverse-engineering of the AirPods protocols — thanks to that whole community.
+- **[usbpods-max](https://github.com/giiyms/usbpods-max)** by giiyms — a fork of this project. The automatic A2DP reconnect / dual-connect reclaim logic (see below) is ported from it.
 - Upstream's own acknowledgments (TinyUSB's `uac2_headset` example, BTstack's A2DP source demos) apply here unchanged.
 
 The upstream author also found and fixed the TinyUSB 0.18 panic issue documented in the build section below — this fork merely bundles the fix.
@@ -93,6 +94,7 @@ Fixes and behavioral changes (all of these bit us during development):
 - **AVRCP Target SDP record handle collision fixed** (0x10002 was reused, so the record silently failed to register and absolute-volume control from the PC side never advertised).
 - **Duplicate HCI event-handler registration fixed** (two handlers shared one registration struct; only the last one ever ran).
 - **Button actions moved out of IRQ context.** BOOTSEL button handling called BTstack APIs from a timer IRQ, which can deadlock against the async-context lock; presses are now latched and executed from the main loop.
+- **Automatic reconnect and dual-connect reclaim** (ported from [giiyms/usbpods-max](https://github.com/giiyms/usbpods-max)). The dongle used to stay disconnected until the button was pressed whenever the AirPods dropped the link or an iPhone took the stream. It now reconnects on its own with backoff after the A2DP signaling channel drops or a connect fails, reconnects when the PC opens the speaker stream, and — while the PC is actually playing — takes the stream back after an iPhone steals it (re-claiming AACP ownership first). If the AirPods report that the other device owns the stream, it backs off until PC playback is started again. The send-failure recovery also no longer closes and reopens the AAC-ELD encoder on every stall.
 - **A2DP jitter-buffer pool trimmed from 24 to 8 slots** (96 KB → 32 KB static RAM) and fdk-aac's decoder work buffers reduced from 8-channel to 2-channel size, to fit the mic decoder in RAM. The AirPods path uses 6 slots and is unaffected; other codecs get a shallower buffer.
 - **Watchdog period is 8 s** (upstream: 2 s) — the decoder allocates ~258 KB in many small chunks at init, and all long-term stability testing was done at this value.
 

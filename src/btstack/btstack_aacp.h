@@ -30,6 +30,17 @@ void aacp_disconnect(void);
 // True once the channel is open (handshake may still be in flight).
 bool aacp_is_connected(void);
 
+// Dual-connect ownership as last claimed by us / reported by the AirPods
+// (control id 0x06).
+#define AACP_OWNS_NO      0x00
+#define AACP_OWNS_YES     0x01
+#define AACP_OWNS_UNKNOWN 0xFF
+uint8_t aacp_get_owns(void);
+
+// Re-send "owns connection" + "connect automatically" after another host
+// (iPhone) took the stream. No-op while the channel is down.
+void aacp_reassert_ownership(void);
+
 // --- Hi-res mic stream ---
 
 // Send the mic START / STOP byte sequences. If the channel is not open yet,

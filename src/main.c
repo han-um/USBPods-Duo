@@ -100,6 +100,8 @@ static void process_button_actions(void){
         btn_single_pending = false;
         async_context_acquire_lock_blocking(ctx);
         if (! get_a2dp_connected_flag()) {
+            // Explicit user request: lift the hold an unpair/scan left.
+            avdtp_reclaim_hold_set(false);
             a2dp_source_reconnect();
         } else {
             increase_vol_by_key();
@@ -285,6 +287,18 @@ int main() {
         // Mic lifecycle: USB alt-setting callbacks (IRQ context) may not call
         // BTstack directly, so they only latch requests; execute them here
         // with the async-context lock — same pattern as the buttons above.
+        // The USB host newly opened the speaker / started playing: make sure
+        // the AirPods are connected and the stream is ours (reconnect after
+        // a drop, or take it back from a dual-connected iPhone).
+        if (avdtp_take_usb_reconnect_request()) {
+            async_context_t *ctx = cyw43_arch_async_context();
+            async_context_acquire_lock_blocking(ctx);
+            if (!get_a2dp_connected_flag() || !check_is_streaming()) {
+                a2dp_source_reconnect();
+            }
+            async_context_release_lock(ctx);
+        }
+
         if (usb_mic_take_start_request()) {
             async_context_t *ctx = cyw43_arch_async_context();
             async_context_acquire_lock_blocking(ctx);

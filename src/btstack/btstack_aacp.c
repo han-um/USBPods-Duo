@@ -24,6 +24,7 @@
 #include "btstack.h"
 #include "btstack_aacp.h"
 #include "aacp_mic_dec.h"
+#include "btstack_avdtp_source.h"
 
 #define AACP_PSM              0x1001
 // Requested local MTU. BTstack clamps this to l2cap_max_mtu() =
@@ -62,6 +63,22 @@ static const uint8_t aacp_request_notifications[] = {
     0xFF, 0xFF, 0xFF, 0xFF
 };
 
+// --- Dual-connect ownership (control command 0x0009; librepods ids) ---
+// Ported from giiyms/usbpods-max. id 0x06 "owns connection": 01 = this host
+// claims the audio stream, 00 = gives it up. id 0x20 "connect automatically"
+// = 01 keeps the AirPods coming back to this host.
+static const uint8_t aacp_owns_claim[] = {
+    0x04, 0x00, 0x04, 0x00, 0x09, 0x00, 0x06, 0x01, 0x00, 0x00, 0x00
+};
+static const uint8_t aacp_owns_giveup[] = {
+    0x04, 0x00, 0x04, 0x00, 0x09, 0x00, 0x06, 0x00, 0x00, 0x00, 0x00
+};
+static const uint8_t aacp_autocon_on[] = {
+    0x04, 0x00, 0x04, 0x00, 0x09, 0x00, 0x20, 0x01, 0x00, 0x00, 0x00
+};
+// 0x0011 smart-routing response carrying this key = "you no longer own it".
+static const char aacp_own_false_key[] = "SetOwnershipToFalse";
+
 // --- Mic stream control byte sequences (verbatim from librepods) ---
 
 static const uint8_t aacp_mic_start_bytes[] = {
@@ -92,6 +109,7 @@ static bool       aacp_connected = false;
 static bd_addr_t  aacp_addr;
 static uint8_t    aacp_attempts  = 0;      // connect attempts this A2DP session
 static bool       aacp_got_control = false; // first valid AACP control packet seen
+static uint8_t    aacp_owns = AACP_OWNS_UNKNOWN;
 
 static btstack_timer_source_t aacp_connect_timer;
 
@@ -186,10 +204,15 @@ void aacp_disconnect(void) {
     aacp_connected = false;
     aacp_tx_head   = 0;
     aacp_tx_count  = 0;
+    aacp_owns      = AACP_OWNS_UNKNOWN;
 }
 
 bool aacp_is_connected(void) {
     return aacp_connected;
+}
+
+uint8_t aacp_get_owns(void) {
+    return aacp_owns;
 }
 
 // ------------------------------------------------------------------
@@ -227,6 +250,54 @@ static void aacp_queue_init_sequence(void) {
     aacp_tx_enqueue(aacp_handshake,             sizeof(aacp_handshake));
     aacp_tx_enqueue(aacp_set_feature_flags,     sizeof(aacp_set_feature_flags));
     aacp_tx_enqueue(aacp_request_notifications, sizeof(aacp_request_notifications));
+    // Claim the stream for this host and keep auto-connect on, so a
+    // dual-connected iPhone does not silently keep/steal the sink.
+    aacp_tx_enqueue(aacp_owns_claim,            sizeof(aacp_owns_claim));
+    aacp_tx_enqueue(aacp_autocon_on,            sizeof(aacp_autocon_on));
+    aacp_owns = AACP_OWNS_YES;
+}
+
+void aacp_reassert_ownership(void) {
+    if (aacp_cid == 0 || !aacp_connected) {
+        printf("[AACP] reassert owns skipped (channel down)\n");
+        return;
+    }
+    aacp_tx_enqueue(aacp_owns_claim, sizeof(aacp_owns_claim));
+    aacp_tx_enqueue(aacp_autocon_on, sizeof(aacp_autocon_on));
+    aacp_owns = AACP_OWNS_YES;
+    printf("[AACP] reassert owns=1 auto-conn=1\n");
+}
+
+static bool aacp_pkt_contains(const uint8_t *pkt, uint16_t len, const char *needle) {
+    uint16_t nlen = (uint16_t) strlen(needle);
+    if (len < nlen) return false;
+    for (uint16_t i = 0; (uint32_t) i + nlen <= len; i++) {
+        if (memcmp(pkt + i, needle, nlen) == 0) return true;
+    }
+    return false;
+}
+
+// Ownership notifications from the AirPods. Only state transitions are
+// logged, so this stays quiet on the control channel.
+static void aacp_handle_ownership(const uint8_t *pkt, uint16_t size) {
+    uint16_t opcode = little_endian_read_16(pkt, 4);
+    if (opcode == 0x0009 && size >= 8 && pkt[6] == 0x06) {
+        uint8_t prev = aacp_owns;
+        aacp_owns = pkt[7];
+        // We had claimed it and the AirPods now say otherwise: the other
+        // host is playing. Stop fighting until USB asks for the sink again.
+        if (prev == AACP_OWNS_YES && aacp_owns == AACP_OWNS_NO) {
+            printf("[AACP] owns 1->0 (another host took the stream)\n");
+            avdtp_dual_connect_note_they_own();
+        }
+        return;
+    }
+    if (opcode == 0x0011 && aacp_pkt_contains(pkt, size, aacp_own_false_key)) {
+        printf("[AACP] 0x11 SetOwnershipToFalse - yielding the stream\n");
+        aacp_tx_enqueue(aacp_owns_giveup, sizeof(aacp_owns_giveup));
+        aacp_owns = AACP_OWNS_NO;
+        avdtp_dual_connect_note_they_own();
+    }
 }
 
 // ------------------------------------------------------------------
@@ -393,6 +464,7 @@ static void aacp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
                     aacp_connected = false;
                     aacp_tx_head   = 0;
                     aacp_tx_count  = 0;
+                    aacp_owns      = AACP_OWNS_UNKNOWN;
                     aacp_mic_teardown();
                     break;
                 default:
@@ -412,6 +484,7 @@ static void aacp_packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *
             // hundred-byte info bursts that must not stall the run loop.
             if (size >= 6 && packet[0] == 0x04 && packet[1] == 0x00 &&
                 packet[2] == 0x04 && packet[3] == 0x00) {
+                aacp_handle_ownership(packet, size);
                 if (!aacp_got_control) {
                     aacp_got_control = true;
                     printf("[AACP] control channel confirmed (first packet)\n");

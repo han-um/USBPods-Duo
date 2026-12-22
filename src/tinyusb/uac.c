@@ -425,8 +425,10 @@ void tinyusb_control_task(void){
    uint8_t const itf = tu_u16_low(tu_le16toh(p_request->wIndex));
    uint8_t const alt = tu_u16_low(tu_le16toh(p_request->wValue));
 
-   if (ITF_NUM_AUDIO_STREAMING_SPK == itf && alt == 0)
+   if (ITF_NUM_AUDIO_STREAMING_SPK == itf && alt == 0) {
        blink_interval_ms = BLINK_MOUNTED;
+       avdtp_set_usb_speaker_open(false);
+   }
 
    if (ITF_NUM_AUDIO_STREAMING_MIC == itf && alt == 0)
    {
@@ -446,6 +448,11 @@ void tinyusb_control_task(void){
    TU_LOG2("Set interface %d alt %d\r\n", itf, alt);
    if (ITF_NUM_AUDIO_STREAMING_SPK == itf && alt != 0)
        blink_interval_ms = BLINK_STREAMING;
+
+   // Tell the BT side whether the host has the speaker stream open; opening
+   // it also latches a reconnect/reclaim request for the main loop.
+   if (ITF_NUM_AUDIO_STREAMING_SPK == itf)
+       avdtp_set_usb_speaker_open(alt != 0);
 
    // Host opened/closed the recording stream (e.g. an app starts capturing).
    if (ITF_NUM_AUDIO_STREAMING_MIC == itf)

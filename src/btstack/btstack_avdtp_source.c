@@ -52,6 +52,7 @@
 
 #include "btstack_hci.h"
 #include "btstack_aacp.h"
+#include "avdtp_reclaim.h"
 #include "classic/device_id_server.h"
 
 #include "../pico_w_led.h"
@@ -465,6 +466,36 @@ static bool     filling_slot_valid = false;
 static uint16_t slot_frame_int16  = AUDIO_SLOT_MAX_INT16; // set per codec
 
 static bool is_usb_streaming = false;
+// USB speaker alt-setting != 0: the host has the output stream open.
+static bool usb_spk_open = false;
+// Anti-ping-pong: the AirPods told us another host (iPhone) owns the stream.
+// Do not fight for it again until the USB host asks for the sink afresh
+// (speaker alt 0->1 or PCM streaming 0->1).
+static bool we_paused_after_giveup = false;
+// The stream was taken/left paused while signaling stayed up. Lets a later
+// "USB wants the sink" request tell a stolen stream from one still starting.
+static bool stream_lost = false;
+// Latched in USB context, consumed by the main loop (BTstack calls must not
+// run from the USB callbacks).
+static volatile bool usb_reconnect_req = false;
+
+static bool usb_wants_sink(void) {
+    return usb_spk_open || is_usb_streaming;
+}
+
+void avdtp_set_usb_speaker_open(bool open) {
+    if (open && !usb_spk_open) {
+        we_paused_after_giveup = false;
+        usb_reconnect_req = true;
+    }
+    usb_spk_open = open;
+}
+
+bool avdtp_take_usb_reconnect_request(void) {
+    if (!usb_reconnect_req) return false;
+    usb_reconnect_req = false;
+    return true;
+}
 static bool have_ldac_codec_capabilities = false;
 static bool have_aaceld_codec_capabilities = false;
 bd_addr_t cur_active_device;
@@ -494,7 +525,150 @@ static btstack_timer_source_t suspend_recovery_timer;
 static bool suspend_recovery_pending = false;
 #define SUSPEND_RECOVERY_TIMEOUT_MS 3000
 
+// --- Auto-reclaim (ported from giiyms/usbpods-max) ---
+// Reconnect A2DP on our own after the signaling channel drops or a connect
+// attempt fails, and take the stream back after a dual-connect steal (the
+// iPhone grabs the sink: unexpected SUSPEND / START reject, then status 129
+// if we reconnect while the phone still holds it). Explicit unpair/scan sets
+// reclaim_hold so we never fight the user.
+static btstack_timer_source_t reclaim_timer;
+static bool     reclaim_hold            = false;
+static bool     reclaim_steal           = false;
+static bool     reclaim_connect_pending = false;
+static bool     reclaim_drop_issued     = false;
+static uint8_t  reclaim_tries           = 0;
+static uint32_t reclaim_pending_since_ms = 0;
+
 static void a2dp_demo_timer_start(a2dp_media_sending_context_t * context);
+static void a2dp_demo_timer_stop(a2dp_media_sending_context_t * context);
+static void reclaim_arm(uint32_t delay_ms);
+
+static bool reclaim_addr_valid(void) {
+    const uint8_t *a = (const uint8_t *) get_device_addr();
+    if (a[0] == 0xFF) return false;
+    for (int i = 1; i < 6; i++) {
+        if (a[i] != a[0]) return true;
+    }
+    return false;   // erased / zeroed slot: nothing to reconnect to
+}
+
+static void reclaim_timer_handler(btstack_timer_source_t *timer) {
+    (void)timer;
+    if (reclaim_hold || a2dp_is_connected_flag) return;
+    if (!reclaim_addr_valid()) return;
+    // The AirPods keep reporting owns=00: the other host is still playing.
+    if (reclaim_steal && aacp_is_connected() && aacp_get_owns() == AACP_OWNS_NO) {
+        printf("[A2DP] reclaim stop: owns=00, peer still playing (give up)\n");
+        reclaim_steal = false;
+        reclaim_tries = 0;
+        reclaim_connect_pending = false;
+        we_paused_after_giveup = true;
+        return;
+    }
+    if (reclaim_connect_pending) {
+        uint32_t now = btstack_run_loop_get_time_ms();
+        if ((int32_t)(now - reclaim_pending_since_ms) < (int32_t) AVDTP_RECLAIM_PENDING_STUCK_MS) {
+            printf("[A2DP] reclaim wait (connect still pending)\n");
+            reclaim_arm(AVDTP_RECLAIM_RETRY_MS);
+            return;
+        }
+        printf("[A2DP] reclaim connect stuck after %u ms, retry\n",
+               (unsigned) AVDTP_RECLAIM_PENDING_STUCK_MS);
+        reclaim_connect_pending = false;
+    }
+    if (reclaim_tries >= AVDTP_RECLAIM_MAX_TRIES) {
+        printf("[A2DP] reclaim gave up after %u tries (press the button or "
+               "restart USB playback to retry)\n", (unsigned) reclaim_tries);
+        return;
+    }
+    reclaim_tries++;
+    printf("[A2DP] reclaim try %u/%u (steal=%u)\n",
+           (unsigned) reclaim_tries, AVDTP_RECLAIM_MAX_TRIES, (unsigned) reclaim_steal);
+    uint8_t st = avdtp_source_connect((uint8_t *) get_device_addr(), &media_tracker.avdtp_cid);
+    if (st != ERROR_CODE_SUCCESS) {
+        printf("[A2DP] reclaim connect returned status %u\n", (unsigned) st);
+        if (st == ERROR_CODE_COMMAND_DISALLOWED) {
+            reclaim_connect_pending = true;
+            reclaim_pending_since_ms = btstack_run_loop_get_time_ms();
+            reclaim_arm(AVDTP_RECLAIM_RETRY_MS);
+            return;
+        }
+        reclaim_arm(avdtp_reclaim_backoff_ms(st, reclaim_tries));
+        return;
+    }
+    reclaim_connect_pending = true;
+    reclaim_pending_since_ms = btstack_run_loop_get_time_ms();
+    // Next try waits for SIGNALING_CONNECTION_ESTABLISHED (ok or failure).
+}
+
+static void reclaim_arm(uint32_t delay_ms) {
+    if (reclaim_hold) return;
+    btstack_run_loop_remove_timer(&reclaim_timer);
+    btstack_run_loop_set_timer_handler(&reclaim_timer, reclaim_timer_handler);
+    btstack_run_loop_set_timer(&reclaim_timer, delay_ms);
+    btstack_run_loop_add_timer(&reclaim_timer);
+}
+
+static void reclaim_arm_after_release(void) {
+    if (reclaim_hold) return;
+    reclaim_connect_pending = false;
+    reclaim_tries = 0;
+    uint32_t d = avdtp_reclaim_arm_delay_ms(reclaim_steal);
+    printf("[A2DP] reclaim armed in %u ms (steal=%u)\n",
+           (unsigned) d, (unsigned) reclaim_steal);
+    reclaim_arm(d);
+}
+
+void avdtp_reclaim_hold_set(bool hold) {
+    reclaim_hold = hold;
+    if (hold) {
+        reclaim_tries = 0;
+        reclaim_steal = false;
+        reclaim_connect_pending = false;
+        reclaim_drop_issued = false;
+        btstack_run_loop_remove_timer(&reclaim_timer);
+    }
+}
+
+// Another host took the stream while the USB host still wants it: re-claim
+// ownership over AACP, drop our signaling channel and reconnect after a
+// pause (an immediate START is rejected while the phone holds the sink).
+static void avdtp_reclaim_after_steal(void) {
+    if (reclaim_hold) return;
+    if (reclaim_drop_issued) return;
+    if (we_paused_after_giveup) {
+        printf("[A2DP] steal reclaim skipped (anti-ping-pong after give-up)\n");
+        return;
+    }
+    reclaim_steal = true;
+    aacp_reassert_ownership();
+    a2dp_demo_timer_stop(&media_tracker);
+    is_streaming = false;
+    if (a2dp_is_connected_flag) {
+        reclaim_drop_issued = true;
+        printf("[A2DP] steal: drop signaling so reclaim can reconnect\n");
+        avdtp_source_disconnect(media_tracker.avdtp_cid);
+        return;
+    }
+    reclaim_tries = 0;
+    printf("[A2DP] steal: reclaim in %u ms\n", (unsigned) AVDTP_RECLAIM_STEAL_DELAY_MS);
+    reclaim_arm(AVDTP_RECLAIM_STEAL_DELAY_MS);
+}
+
+// AACP reported that the other host owns the stream (owns 1->0 or
+// 0x11 SetOwnershipToFalse). Stop sending and stop fighting.
+void avdtp_dual_connect_note_they_own(void) {
+    printf("[A2DP] peer owns stream - give up reclaim (anti-ping-pong)\n");
+    reclaim_steal = false;
+    reclaim_tries = 0;
+    reclaim_connect_pending = false;
+    reclaim_drop_issued = false;
+    we_paused_after_giveup = true;
+    stream_lost = true;
+    a2dp_demo_timer_stop(&media_tracker);
+    is_streaming = false;
+    btstack_run_loop_remove_timer(&reclaim_timer);
+}
 
 static void suspend_recovery_handler(btstack_timer_source_t *timer) {
     (void)timer;
@@ -702,6 +876,11 @@ bool check_is_streaming(){
 }
 
 void set_usb_streaming(bool flag){
+    if (flag && !is_usb_streaming) {
+        // Host started playing again: a fresh request for the sink.
+        we_paused_after_giveup = false;
+        usb_reconnect_req = true;
+    }
     is_usb_streaming = flag;
 }
 
@@ -913,49 +1092,30 @@ static void avdtp_audio_timeout_handler(btstack_timer_source_t * timer){
                 send_wait_ticks = 0;
                 fail_count++;
 
-                // AAC-ELD: suspend immediately on first failure to reset AirPods decoder.
-                // For other codecs, wait for 3 failures.
-                int suspend_threshold = (cur_codec == 4) ? 1 : 3;
+                // AAC-ELD used to suspend on the first 100ms send fail and
+                // close/reopen the FDK encoder right here, while Core 1 may
+                // still be encoding with it. That reset storm wedged audio
+                // (fix from giiyms/usbpods-max): higher threshold, and the
+                // encoder is never reopened from this timer.
+                int suspend_threshold = 8;
 
                 if (fail_count >= suspend_threshold) {
                     printf("Signal bad suspending stream for recovery (codec=%d, fail=%d)\n",
                            cur_codec, fail_count);
-
-                    // Reset AAC-ELD encoder + sequence so both sides start fresh
-                    if (cur_codec == 4) {
-                        aaceld_frame_sequence = 1;
-                        context->rtp_timestamp = 0;
-
-                        // Reset FDK-AAC encoder to flush internal overlap state
-                        if (handleAAC != NULL) {
-                            aacEncClose(&handleAAC);
-                            handleAAC = NULL;
-                        }
-                        AACENC_ERROR err;
-                        if ((err = aacEncOpen(&handleAAC, 0x01, 2)) == AACENC_OK) {
-                            aacEncoder_SetParam(handleAAC, AACENC_AOT, 39);
-                            aacEncoder_SetParam(handleAAC, AACENC_BITRATE, 265000);
-                            aacEncoder_SetParam(handleAAC, AACENC_SAMPLERATE, 48000);
-                            aacEncoder_SetParam(handleAAC, AACENC_CHANNELMODE, 2);
-                            aacEncoder_SetParam(handleAAC, AACENC_GRANULE_LENGTH, 480);
-                            aacEncoder_SetParam(handleAAC, AACENC_SBR_MODE, 0);
-                            aacEncoder_SetParam(handleAAC, AACENC_BITRATEMODE, 0);
-                            aacEncoder_SetParam(handleAAC, AACENC_AFTERBURNER, 0);
-                            aacEncoder_SetParam(handleAAC, AACENC_TRANSMUX, TT_MP4_RAW);
-                            aacEncEncode(handleAAC, NULL, NULL, NULL, NULL);
-                            aacEncInfo(handleAAC, &aacinf);
-                        }
-                        printf("AAC-ELD: encoder reset, seq/ts/state cleared\n");
-                    }
 
                     a2dp_demo_timer_stop(context);
                     int suspend_status = avdtp_source_suspend(context->avdtp_cid, context->local_seid);
                     fail_count = 0;
 
                     if (suspend_status != ERROR_CODE_SUCCESS) {
-                        // Suspend failed immediately — restart timer directly
-                        printf("Suspend failed (status %d), restarting timer\n", suspend_status);
-                        a2dp_demo_timer_start(context);
+                        // Do not tight-loop restart — wait for the recovery timer.
+                        printf("Suspend failed (status %d), waiting %d ms\n",
+                               suspend_status, SUSPEND_RECOVERY_TIMEOUT_MS);
+                        suspend_recovery_pending = true;
+                        btstack_run_loop_remove_timer(&suspend_recovery_timer);
+                        btstack_run_loop_set_timer_handler(&suspend_recovery_timer, suspend_recovery_handler);
+                        btstack_run_loop_set_timer(&suspend_recovery_timer, SUSPEND_RECOVERY_TIMEOUT_MS);
+                        btstack_run_loop_add_timer(&suspend_recovery_timer);
                     } else {
                         // Arm recovery timer in case suspend response never arrives
                         suspend_recovery_pending = true;
@@ -1209,6 +1369,17 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             status = avdtp_subevent_signaling_connection_established_get_status(packet);
             if (status != 0){
                 printf("AVDTP source signaling connection failed: status %d\n", status);
+                reclaim_connect_pending = false;
+                a2dp_is_connected_flag = false;
+                if (!reclaim_hold) {
+                    if (status == (uint8_t) AVDTP_RECLAIM_STATUS_RESOURCE) {
+                        reclaim_steal = true;
+                    }
+                    uint32_t d = avdtp_reclaim_backoff_ms(status, reclaim_tries);
+                    printf("[A2DP] reclaim backoff %u ms after status %u (steal=%u)\n",
+                           (unsigned) d, (unsigned) status, (unsigned) reclaim_steal);
+                    reclaim_arm(d);
+                }
                 break;
             }
             media_tracker.avdtp_cid = avdtp_subevent_signaling_connection_established_get_avdtp_cid(packet);
@@ -1224,6 +1395,13 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             finish_setup_aac = false;
             status = avdtp_source_discover_stream_endpoints(media_tracker.avdtp_cid);
             a2dp_is_connected_flag = true;
+            reclaim_hold = false;
+            reclaim_tries = 0;
+            reclaim_steal = false;
+            reclaim_connect_pending = false;
+            reclaim_drop_issued = false;
+            stream_lost = false;
+            btstack_run_loop_remove_timer(&reclaim_timer);
 
             // Open the AACP channel (PSM 0x1001) to the same AirPods once
             // A2DP signaling is up. Runs after a short settle delay.
@@ -1782,19 +1960,33 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                     if (finish_scan_avdtp_codec){
                         a2dp_demo_timer_start(&media_tracker);
                         is_streaming = true;
+                        stream_lost = false;
                         start_led_blink();
                     }
                     break;
-                case AVDTP_SI_SUSPEND:
+                case AVDTP_SI_SUSPEND: {
                     printf("Stream paused.\n");
                     // Cancel recovery timer — suspend response arrived
+                    bool local_recovery = suspend_recovery_pending;
                     suspend_recovery_pending = false;
                     btstack_run_loop_remove_timer(&suspend_recovery_timer);
                     a2dp_demo_timer_pause(&media_tracker);
-                    // Auto-restart: ask to resume so AirPods reset their decoder
-                    printf("Auto-restarting stream...\n");
-                    avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+                    if (local_recovery) {
+                        // Our send-fail recovery: resume so AirPods reset their decoder.
+                        printf("Auto-restarting stream (local recovery)...\n");
+                        avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+                    } else if (usb_wants_sink() && !we_paused_after_giveup) {
+                        // Unexpected pause while USB is the output: iPhone steal.
+                        // An immediate START is rejected, so go through reclaim.
+                        printf("[A2DP] unexpected pause (dual-connect steal?) - reclaim\n");
+                        stream_lost = true;
+                        avdtp_reclaim_after_steal();
+                    } else {
+                        printf("[A2DP] unexpected pause, USB idle / give-up - leave paused\n");
+                        stream_lost = true;
+                    }
                     break;
+                }
                 case AVDTP_SI_ABORT:
                 case AVDTP_SI_CLOSE:
                     printf("Stream released.\n");
@@ -1812,10 +2004,22 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             if (signal_identifier == AVDTP_SI_SUSPEND || signal_identifier == AVDTP_SI_START) {
                 suspend_recovery_pending = false;
                 btstack_run_loop_remove_timer(&suspend_recovery_timer);
-                if (a2dp_is_connected_flag) {
-                    printf("Restarting audio timer after reject\n");
-                    a2dp_demo_timer_start(&media_tracker);
+            }
+            if (signal_identifier == AVDTP_SI_START) {
+                // START refused: another host holds the sink. Restarting the
+                // send timer here would just pump audio into a dead stream.
+                stream_lost = true;
+                if (usb_wants_sink() && !we_paused_after_giveup) {
+                    printf("[A2DP] START reject (dual-connect steal?) - reclaim\n");
+                    avdtp_reclaim_after_steal();
+                } else {
+                    printf("[A2DP] START reject, USB idle / give-up - leave it\n");
                 }
+                break;
+            }
+            if (signal_identifier == AVDTP_SI_SUSPEND && a2dp_is_connected_flag) {
+                printf("Restarting audio timer after reject\n");
+                a2dp_demo_timer_start(&media_tracker);
             }
             break;
         case AVDTP_SUBEVENT_SIGNALING_GENERAL_REJECT:
@@ -1824,10 +2028,22 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             if (signal_identifier == AVDTP_SI_SUSPEND || signal_identifier == AVDTP_SI_START) {
                 suspend_recovery_pending = false;
                 btstack_run_loop_remove_timer(&suspend_recovery_timer);
-                if (a2dp_is_connected_flag) {
-                    printf("Restarting audio timer after general reject\n");
-                    a2dp_demo_timer_start(&media_tracker);
+            }
+            if (signal_identifier == AVDTP_SI_START) {
+                // START refused: another host holds the sink. Restarting the
+                // send timer here would just pump audio into a dead stream.
+                stream_lost = true;
+                if (usb_wants_sink() && !we_paused_after_giveup) {
+                    printf("[A2DP] START general reject (dual-connect steal?) - reclaim\n");
+                    avdtp_reclaim_after_steal();
+                } else {
+                    printf("[A2DP] START general reject, USB idle / give-up - leave it\n");
                 }
+                break;
+            }
+            if (signal_identifier == AVDTP_SI_SUSPEND && a2dp_is_connected_flag) {
+                printf("Restarting audio timer after general reject\n");
+                a2dp_demo_timer_start(&media_tracker);
             }
             break;
         case AVDTP_SUBEVENT_STREAMING_CONNECTION_RELEASED:
@@ -1835,6 +2051,13 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             printf("Streaming connection released.\n");
             set_led_mode_off();
             is_streaming = false;
+            if (!reclaim_hold && a2dp_is_connected_flag) {
+                stream_lost = true;
+                if (usb_wants_sink() && !we_paused_after_giveup) {
+                    printf("[A2DP] streaming released while USB wants the sink - steal reclaim\n");
+                    avdtp_reclaim_after_steal();
+                }
+            }
             break;
         case AVDTP_SUBEVENT_SIGNALING_CONNECTION_RELEASED:
             a2dp_demo_timer_stop(&media_tracker);
@@ -1845,7 +2068,14 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             have_ldac_codec_capabilities = false;
             have_aaceld_codec_capabilities = false;
             finish_setup_aac = false;
+            is_streaming = false;
+            stream_lost = false;
+            // AACP rides on the same link; close it so the next signaling
+            // connect reopens it cleanly (aacp_connect ignores a live cid).
+            aacp_disconnect();
             printf("Signaling connection released.\n");
+            reclaim_drop_issued = false;
+            reclaim_arm_after_release();
             break;
         default:
             break;
@@ -2369,6 +2599,8 @@ static int setup_aaceld_configuration(){
 
 
 void avdtp_disconnect_and_scan(){
+    // Explicit unpair: no auto-reclaim until the next successful connect.
+    avdtp_reclaim_hold_set(true);
     a2dp_demo_timer_stop(&media_tracker);
     a2dp_source_disconnect(media_tracker.avdtp_cid);
     avrcp_disconnect(media_tracker.avdtp_cid);
@@ -2392,10 +2624,39 @@ void avdtp_disconnect_and_scan(){
 }
 
 void a2dp_source_reconnect(){
-    //sleep_ms(500);
-    avdtp_source_connect((uint8_t *) get_device_addr(), &media_tracker.avdtp_cid);
-    sleep_ms(200);
-    //printf(" Create A2DP Source connection to addr %s, cid 0x%02x.\n", bd_addr_to_str(device_addr), media_tracker.a2dp_cid);
+    // Held after an explicit unpair/scan: only the button lifts it.
+    if (reclaim_hold) {
+        return;
+    }
+    if (a2dp_is_connected_flag && is_streaming) {
+        return;
+    }
+    if (a2dp_is_connected_flag) {
+        if (stream_lost) {
+            printf("[A2DP] sink wanted; signaling up but stream lost - steal reclaim\n");
+            avdtp_reclaim_after_steal();
+        }
+        // else: stream setup still in progress, let it finish
+        return;
+    }
+    if (reclaim_connect_pending) {
+        printf("[A2DP] reconnect ignored, connect already pending\n");
+        return;
+    }
+    if (!reclaim_addr_valid()) {
+        printf("[A2DP] reconnect ignored, no paired device in this slot\n");
+        return;
+    }
+    printf("[A2DP] reconnect to %s\n", get_device_addr_string());
+    reclaim_tries = 0;
+    uint8_t st = avdtp_source_connect((uint8_t *) get_device_addr(), &media_tracker.avdtp_cid);
+    if (st != ERROR_CODE_SUCCESS) {
+        printf("[A2DP] reconnect connect status %u - arm reclaim\n", (unsigned) st);
+        reclaim_arm(AVDTP_RECLAIM_RETRY_MS);
+        return;
+    }
+    reclaim_connect_pending = true;
+    reclaim_pending_since_ms = btstack_run_loop_get_time_ms();
 }
 
 
