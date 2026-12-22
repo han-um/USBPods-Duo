@@ -46,3 +46,8 @@ about 89 KB for FreeRTOS task stacks (48 KB as set in `src/main.c`), the
 Bluetooth controller's own allocations and USB. Whether that is enough is not
 known until it runs on a board. The chip on the target board (QFN40 BL616) most
 likely has no PSRAM.
+
+Stack: the largest single frame on the mic decode path is about 5 KB (compiler
+stack-usage output) now that the 35 KB coupling-channel scratch is out of
+`CAacDecoder_DecodeFrame()`. The 32 KB `bt_task` stack is a guess until the
+real call depth is measured on a board.

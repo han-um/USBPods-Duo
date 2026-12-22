@@ -2480,6 +2480,54 @@ bail:
   return AAC_DEC_OUT_OF_MEMORY;
 }
 
+/* USBPods: CCE (coupling channel element) parsing, split out of
+   CAacDecoder_DecodeFrame(). It needs a dummy channel with its work buffers
+   on the stack (~34 KB). Inside DecodeFrame that space was reserved on every
+   call, CCE or not; here it is only used when a CCE is actually in the
+   stream. Must not be inlined back. */
+static __attribute__((noinline)) AAC_DECODER_ERROR CAacDecoder_ParseCceOnStack(
+    HANDLE_AACDECODER self, HANDLE_FDK_BITSTREAM bs, const int streamIndex,
+    UCHAR *pElementInstanceTag) {
+  AAC_DECODER_ERROR ErrorStatus;
+    CAacDecoderCommonData commonData;
+    CAacDecoderCommonStaticData commonStaticData;
+    CWorkBufferCore1 workBufferCore1;
+    commonStaticData.pWorkBufferCore1 = &workBufferCore1;
+    /* memory for spectral lines temporal on scratch */
+    C_AALLOC_SCRATCH_START(mdctSpec, FIXP_DBL, 1024);
+
+    /* create dummy channel for CCE parsing on stack */
+    CAacDecoderChannelInfo tmpAacDecoderChannelInfo,
+        *pTmpAacDecoderChannelInfo;
+
+    FDKmemclear(mdctSpec, 1024 * sizeof(FIXP_DBL));
+
+    tmpAacDecoderChannelInfo.pDynData = commonData.pAacDecoderDynamicData;
+    tmpAacDecoderChannelInfo.pComData = &commonData;
+    tmpAacDecoderChannelInfo.pComStaticData = &commonStaticData;
+    tmpAacDecoderChannelInfo.pSpectralCoefficient =
+        (SPECTRAL_PTR)mdctSpec;
+    /* Assume AAC-LC */
+    tmpAacDecoderChannelInfo.granuleLength =
+        self->streamInfo.aacSamplesPerFrame / 8;
+    /* Reset PNS data. */
+    CPns_ResetData(
+        &tmpAacDecoderChannelInfo.data.aac.PnsData,
+        &tmpAacDecoderChannelInfo.pComData->pnsInterChannelData);
+    pTmpAacDecoderChannelInfo = &tmpAacDecoderChannelInfo;
+    /* do CCE parsing */
+    ErrorStatus = CChannelElement_Read(
+        bs, &pTmpAacDecoderChannelInfo, NULL, self->streamInfo.aot,
+        &self->samplingRateInfo[streamIndex], self->flags[streamIndex],
+        AC_EL_GA_CCE, self->streamInfo.aacSamplesPerFrame, 1,
+        self->streamInfo.epConfig, self->hInput);
+
+    C_AALLOC_SCRATCH_END(mdctSpec, FIXP_DBL, 1024);
+
+    *pElementInstanceTag = pTmpAacDecoderChannelInfo->ElementInstanceTag;
+    return ErrorStatus;
+}
+
 LINKSPEC_CPP AAC_DECODER_ERROR CAacDecoder_DecodeFrame(
     HANDLE_AACDECODER self, const UINT flags, PCM_DEC *pTimeData,
     const INT timeDataSize, const int timeDataChannelOffset) {
@@ -2787,40 +2835,11 @@ LINKSPEC_CPP AAC_DECODER_ERROR CAacDecoder_DecodeFrame(
         }
 
         if (self->frameOK) {
-          CAacDecoderCommonData commonData;
-          CAacDecoderCommonStaticData commonStaticData;
-          CWorkBufferCore1 workBufferCore1;
-          commonStaticData.pWorkBufferCore1 = &workBufferCore1;
-          /* memory for spectral lines temporal on scratch */
-          C_AALLOC_SCRATCH_START(mdctSpec, FIXP_DBL, 1024);
-
-          /* create dummy channel for CCE parsing on stack */
-          CAacDecoderChannelInfo tmpAacDecoderChannelInfo,
-              *pTmpAacDecoderChannelInfo;
-
-          FDKmemclear(mdctSpec, 1024 * sizeof(FIXP_DBL));
-
-          tmpAacDecoderChannelInfo.pDynData = commonData.pAacDecoderDynamicData;
-          tmpAacDecoderChannelInfo.pComData = &commonData;
-          tmpAacDecoderChannelInfo.pComStaticData = &commonStaticData;
-          tmpAacDecoderChannelInfo.pSpectralCoefficient =
-              (SPECTRAL_PTR)mdctSpec;
-          /* Assume AAC-LC */
-          tmpAacDecoderChannelInfo.granuleLength =
-              self->streamInfo.aacSamplesPerFrame / 8;
-          /* Reset PNS data. */
-          CPns_ResetData(
-              &tmpAacDecoderChannelInfo.data.aac.PnsData,
-              &tmpAacDecoderChannelInfo.pComData->pnsInterChannelData);
-          pTmpAacDecoderChannelInfo = &tmpAacDecoderChannelInfo;
-          /* do CCE parsing */
-          ErrorStatus = CChannelElement_Read(
-              bs, &pTmpAacDecoderChannelInfo, NULL, self->streamInfo.aot,
-              &self->samplingRateInfo[streamIndex], self->flags[streamIndex],
-              AC_EL_GA_CCE, self->streamInfo.aacSamplesPerFrame, 1,
-              self->streamInfo.epConfig, self->hInput);
-
-          C_AALLOC_SCRATCH_END(mdctSpec, FIXP_DBL, 1024);
+          /* USBPods: the CCE dummy channel lives in a helper so that its
+             ~34 KB of stack is only taken when a CCE really occurs. */
+          UCHAR cceInstanceTag = 0;
+          ErrorStatus =
+              CAacDecoder_ParseCceOnStack(self, bs, streamIndex, &cceInstanceTag);
 
           if (ErrorStatus) {
             self->frameOK = 0;
@@ -2831,7 +2850,7 @@ LINKSPEC_CPP AAC_DECODER_ERROR CAacDecoder_DecodeFrame(
              * current program */
             if (CProgramConfig_LookupElement(
                     pce, self->streamInfo.channelConfig,
-                    pTmpAacDecoderChannelInfo->ElementInstanceTag, 0,
+                    cceInstanceTag, 0,
                     self->chMapping, self->channelType, self->channelIndices,
                     (8), &previous_element_index, self->elements, type)) {
               /* decoding of CCE not supported */
