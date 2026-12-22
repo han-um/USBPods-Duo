@@ -1,0 +1,14 @@
+CONFIG_BFLB_LOG =n
+CONFIG_FREERTOS =y
+
+# On-chip Bluetooth controller with BR/EDR (2 ACL links). The vendor host
+# stack is not built: BTstack is the host and talks to the controller through
+# the on-chip HCI interface (src/hci_transport_bl616.c).
+CONFIG_BLUETOOTH =y
+CONFIG_RF =y
+CONFIG_BTBLECONTROLLER_LIB =ble1m2s1bredr1
+CONFIG_BLE_HOST_DISABLE =y
+
+# Key-value store on the PSM partition: link keys and the pairing slots.
+CONFIG_LITTLEFS =y
+CONFIG_LITTLEFS_KV_EASYFLASH =y

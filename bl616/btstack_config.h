@@ -1,0 +1,77 @@
+#ifndef USBPODS_BL616_BTSTACK_CONFIG_H
+#define USBPODS_BL616_BTSTACK_CONFIG_H
+
+// BTstack features that can be enabled
+#ifdef ENABLE_BLE
+#define ENABLE_LE_PERIPHERAL
+#define ENABLE_LE_CENTRAL
+#define ENABLE_L2CAP_LE_CREDIT_BASED_FLOW_CONTROL_MODE
+#endif
+// ENABLE_LOG_INFO / ENABLE_LOG_ERROR are off: no HCI dump target is registered,
+// so BTstack's internal log strings only cost flash (and CPU to format).
+// Re-enable both when debugging the stack itself.
+#define ENABLE_PRINTF_HEXDUMP
+#define ENABLE_SCO_OVER_HCI
+
+// BTstack configuration. buffers, sizes, ...
+#define HCI_OUTGOING_PRE_BUFFER_SIZE 4
+#define HCI_ACL_PAYLOAD_SIZE (1691 + 4)
+#define HCI_ACL_CHUNK_SIZE_ALIGNMENT 4
+#define MAX_NR_AVDTP_CONNECTIONS 1
+#define MAX_NR_AVDTP_STREAM_ENDPOINTS 3
+#define MAX_NR_AVRCP_CONNECTIONS 2
+#define MAX_NR_BNEP_CHANNELS 1
+#define MAX_NR_BNEP_SERVICES 1
+#define MAX_NR_BTSTACK_LINK_KEY_DB_MEMORY_ENTRIES  2
+#define MAX_NR_GATT_CLIENTS 1
+#define MAX_NR_HCI_CONNECTIONS 2
+#define MAX_NR_HID_HOST_CONNECTIONS 1
+#define MAX_NR_HIDS_CLIENTS 1
+#define MAX_NR_HFP_CONNECTIONS 1
+#define MAX_NR_L2CAP_CHANNELS  6   // +2 for AACP (PSM 0x1001) channel headroom
+#define MAX_NR_L2CAP_SERVICES  5   // +2 headroom alongside AVDTP/AVRCP
+#define MAX_NR_RFCOMM_CHANNELS 1
+#define MAX_NR_RFCOMM_MULTIPLEXERS 1
+#define MAX_NR_RFCOMM_SERVICES 1
+#define MAX_NR_SERVICE_RECORD_ITEMS 5   // +1 for Device ID (DID) SDP record
+#define MAX_NR_SM_LOOKUP_ENTRIES 3
+#define MAX_NR_WHITELIST_ENTRIES 16
+#define MAX_NR_LE_DEVICE_DB_ENTRIES 16
+
+// No Controller-to-Host flow control and no controller buffer cap here: on the
+// Pico those work around the CYW43 shared bus. The BL616 controller is on-chip
+// and hands packets over by function call (src/hci_transport_bl616.c).
+
+// Link Key DB using TLV on top of the SDK key-value store (src/board_bl616.c)
+#define NVM_NUM_DEVICE_DB_ENTRIES 16
+#define NVM_NUM_LINK_KEYS 16
+
+// We don't give btstack a malloc, so use a fixed-size ATT DB.
+#define MAX_ATT_DB_SIZE 512
+
+// BTstack HAL configuration
+#define HAVE_EMBEDDED_TIME_MS
+
+// BTstack runs in its own FreeRTOS task (btstack_run_loop_freertos.c).
+#define HAVE_FREERTOS_TASK_NOTIFICATIONS
+
+// map btstack_assert onto libc assert()
+#define HAVE_ASSERT
+
+// Some USB dongles take longer to respond to HCI reset (e.g. BCM20702A).
+#define HCI_RESET_RESEND_TIMEOUT_MS 1000
+
+#define ENABLE_SOFTWARE_AES128
+#define ENABLE_MICRO_ECC_FOR_LE_SECURE_CONNECTIONS
+
+// HAVE_BTSTACK_STDIN is off: the UART stdio it read keys from is disabled, so
+// the interactive test menu in btstack_avdtp_source.c was dead code.
+
+// To get the audio demos working even with HCI dump at 115200, this truncates long ACL packets
+//#define HCI_DUMP_STDOUT_MAX_SIZE_ACL 100
+
+#ifdef ENABLE_CLASSIC
+#define ENABLE_L2CAP_ENHANCED_RETRANSMISSION_MODE
+#endif
+
+#endif // USBPODS_BL616_BTSTACK_CONFIG_H
