@@ -53,14 +53,26 @@ bool avdtp_usb_is_streaming(void);
 // True while the USB host has the speaker open or is sending PCM.
 bool avdtp_usb_wants_sink(void);
 
-// USB task: consume the latched speaker unmute / nudge requested by the
-// post-reclaim host session wake.
-bool avdtp_host_wake_take_unmute(void);
-bool avdtp_host_wake_take_iso_nudge(void);
 
 // AACP reported that another host owns the stream: stop sending and do not
 // reclaim until the USB host asks for the sink again.
 void avdtp_dual_connect_note_they_own(void);
+// AACP: the AirPods reported owns 1->0. Gives up only if the stream is
+// really gone (a fresh connect reports the previous owner).
+void avdtp_dual_connect_note_owns_lost(void);
+
+// Every received USB speaker packet (interleaved 16-bit samples). Detects
+// silence -> audio so a give-up ends when the PC starts playing again.
+void avdtp_usb_note_pcm(const int16_t *samples, uint16_t count);
+// AACP reported that ownership came back to us (owns 0->1).
+void avdtp_dual_connect_note_we_own(void);
+
+// AACP ear report changed (0=in 1=out 2=case). Lets the A2DP side tell
+// "AirPods closed the stream because they are not worn" from a steal.
+void avdtp_note_ear_state(uint8_t a, uint8_t b);
+
+// AACP audio-source report (0x0E): none = no host is playing right now.
+void avdtp_note_audio_source(bool none);
 
 bool * get_is_bt_sink_volume_changed_ptr();
 

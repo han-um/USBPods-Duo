@@ -496,6 +496,7 @@ void tinyusb_control_task(void){
       int16_t *src = (int16_t *)spk_buf;
       uint16_t sample_count = spk_data_size / 4; // should be 44-45
 
+      avdtp_usb_note_pcm(src, (uint16_t)(spk_data_size / 2));
       audio_slot_push_samples(src, sample_count);
 
       is_usb_audio_running = true;
@@ -611,36 +612,6 @@ void audio_control_task(void)
     //*get_is_bt_sink_volume_changed_ptr() = false;
    }
 
-   // Host session wake after a dual-connect reclaim (see host_session_wake.h).
-   // One interrupt per tick: unmute first, then the "nudge" (local buffer
-   // reset + volume interrupt) if the host still sends no PCM.
-   if (avdtp_host_wake_take_unmute()) {
-     for (uint8_t i = 0; i < CFG_TUD_AUDIO_FUNC_1_N_CHANNELS_RX + 1; i++) {
-       mute[i] = 0;
-     }
-     const audio_interrupt_data_t mute_int = {
-       .bInfo = 0,
-       .bAttribute = AUDIO_CS_REQ_CUR,
-       .wValue_cn_or_mcn = 0,
-       .wValue_cs = AUDIO_FU_CTRL_MUTE,
-       .wIndex_ep_or_int = 0,
-       .wIndex_entity_id = UAC2_ENTITY_SPK_FEATURE_UNIT,
-     };
-     tud_audio_int_write(&mute_int);
-     printf("[USB] speaker unmute interrupt (host session wake)\n");
-   } else if (avdtp_host_wake_take_iso_nudge()) {
-     spk_data_size = 0;
-     const audio_interrupt_data_t vol_int = {
-       .bInfo = 0,
-       .bAttribute = AUDIO_CS_REQ_CUR,
-       .wValue_cn_or_mcn = 0,
-       .wValue_cs = AUDIO_FU_CTRL_VOLUME,
-       .wIndex_ep_or_int = 0,
-       .wIndex_entity_id = UAC2_ENTITY_SPK_FEATURE_UNIT,
-     };
-     tud_audio_int_write(&vol_int);
-     printf("[USB] speaker nudge (buffer reset + volume interrupt)\n");
-   }
 
   }
  

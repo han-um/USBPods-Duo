@@ -53,11 +53,9 @@
 #include "btstack_hci.h"
 #include "btstack_aacp.h"
 #include "avdtp_reclaim.h"
-#include "host_session_wake.h"
 #include "classic/device_id_server.h"
 
 #include "pico_w_led.h"
-#include "hid_consumer.h"
 
 #define HAVE_AAC_FDK
 
@@ -437,9 +435,15 @@ static bool stream_lost = false;
 // run from the USB callbacks).
 static volatile bool usb_reconnect_req = false;
 
-// We sent HID Pause to the host because of a steal; the host session wake
-// sends HID Play once after the stream is back (never otherwise).
-static bool we_paused_for_steal = false;
+// Is the PC sending real audio, or just digital silence? Windows can keep
+// the speaker stream running while nothing plays, so "PCM flowing" alone
+// cannot tell us that the user pressed Play again.
+#define USB_AUDIBLE_PEAK        64     // ~ -54 dBFS
+#define USB_AUDIBLE_ON_PACKETS  300    // ~0.3 s of non-silent 1 ms packets
+#define USB_AUDIBLE_OFF_PACKETS 2000   // ~2 s of silence
+static volatile bool usb_audible = false;
+static uint16_t usb_audible_run = 0;
+static uint16_t usb_silent_run  = 0;
 
 static bool usb_wants_sink(void) {
     return usb_spk_open || is_usb_streaming;
@@ -448,81 +452,10 @@ static bool usb_wants_sink(void) {
 bool avdtp_usb_is_streaming(void) { return is_usb_streaming; }
 bool avdtp_usb_wants_sink(void)   { return usb_wants_sink(); }
 
-// --- Host session wake (ported from giiyms/usbpods-max) ---
-// After a reclaim the host can sit with the speaker open but no PCM flowing
-// (it was paused for the steal). Unmute, HID Play after a short delay, one
-// retry plus a nudge if PCM still does not return.
-static host_wake_t host_wake;
-static btstack_timer_source_t host_wake_timer;
-static volatile bool host_wake_unmute_req    = false;
-static volatile bool host_wake_iso_nudge_req = false;
-
-static void host_wake_timer_handler(btstack_timer_source_t *timer);
-
-bool avdtp_host_wake_take_unmute(void) {
-    if (!host_wake_unmute_req) return false;
-    host_wake_unmute_req = false;
-    return true;
-}
-
-bool avdtp_host_wake_take_iso_nudge(void) {
-    if (!host_wake_iso_nudge_req) return false;
-    host_wake_iso_nudge_req = false;
-    return true;
-}
-
-static void host_wake_apply_acts(uint8_t acts) {
-    if (acts & HOST_WAKE_ACT_UNMUTE) {
-        host_wake_unmute_req = true;
-        printf("[A2DP] host session wake: speaker unmute\n");
-    }
-    if (acts & HOST_WAKE_ACT_PLAY) {
-        we_paused_for_steal = false;   // consumed
-        hid_consumer_play();
-        printf("[A2DP] host session wake: HID Play (%u/%u)\n",
-               (unsigned) host_wake.plays_sent, (unsigned) HOST_WAKE_MAX_PLAYS);
-    }
-    if (acts & HOST_WAKE_ACT_ISO_NUDGE) {
-        host_wake_iso_nudge_req = true;
-        printf("[A2DP] host session wake: speaker nudge\n");
-    }
-}
-
-static void host_wake_timer_rearm(void) {
-    uint32_t now = btstack_run_loop_get_time_ms();
-    uint32_t d = host_wake_next_delay_ms(&host_wake, now);
-    btstack_run_loop_remove_timer(&host_wake_timer);
-    if (d == 0) return;
-    btstack_run_loop_set_timer_handler(&host_wake_timer, host_wake_timer_handler);
-    btstack_run_loop_set_timer(&host_wake_timer, d);
-    btstack_run_loop_add_timer(&host_wake_timer);
-}
-
-static void host_wake_timer_handler(btstack_timer_source_t *timer) {
-    (void)timer;
-    uint32_t now = btstack_run_loop_get_time_ms();
-    uint8_t acts = host_wake_poll(&host_wake, now, usb_spk_open, is_usb_streaming);
-    host_wake_apply_acts(acts);
-    host_wake_timer_rearm();
-}
-
-static void host_wake_stop(void) {
-    host_wake_cancel(&host_wake);
-    btstack_run_loop_remove_timer(&host_wake_timer);
-}
-
-// Call when the A2DP stream has (re)started.
-static void host_wake_begin_after_stream(void) {
-    uint32_t now = btstack_run_loop_get_time_ms();
-    uint8_t acts = host_wake_arm(&host_wake, now, we_paused_for_steal, true);
-    if (acts == HOST_WAKE_ACT_NONE && host_wake.phase == HOST_WAKE_IDLE) return;
-    printf("[A2DP] reclaim stream up: host session wake (Play in %u ms)\n",
-           (unsigned) HOST_WAKE_PLAY_DELAY_MS);
-    host_wake_apply_acts(acts);
-    host_wake_timer_rearm();
-}
-
 void avdtp_set_usb_speaker_open(bool open) {
+    if (open != usb_spk_open) {
+        printf("[USB] speaker %s\n", open ? "opened" : "closed");
+    }
     if (open && !usb_spk_open) {
         we_paused_after_giveup = false;
         usb_reconnect_req = true;
@@ -601,8 +534,6 @@ static void reclaim_timer_handler(btstack_timer_source_t *timer) {
         reclaim_tries = 0;
         reclaim_connect_pending = false;
         we_paused_after_giveup = true;
-        we_paused_for_steal = false;
-        host_wake_stop();
         return;
     }
     if (reclaim_connect_pending) {
@@ -659,6 +590,9 @@ static void reclaim_arm_after_release(void) {
     reclaim_arm(d);
 }
 
+static void ear_forget(void);
+static bool owns_report_pending;
+
 void avdtp_reclaim_hold_set(bool hold) {
     reclaim_hold = hold;
     if (hold) {
@@ -666,10 +600,106 @@ void avdtp_reclaim_hold_set(bool hold) {
         reclaim_steal = false;
         reclaim_connect_pending = false;
         reclaim_drop_issued = false;
-        we_paused_for_steal = false;
-        host_wake_stop();
         btstack_run_loop_remove_timer(&reclaim_timer);
+        ear_forget();
     }
+}
+
+// --- Not-worn handling ---
+// AirPods close (or suspend) the media stream on their own when they are
+// taken out of the ears / put in the case. That looks exactly like a
+// dual-connect steal from the AVDTP side, and reclaiming it makes them close
+// it again: an endless disconnect/reconnect loop (seen live 2026-12-23).
+// So while the last AACP ear report says "not worn" we leave the stream down
+// and bring it back once a bud is in an ear again.
+//
+// The last ear report is kept here, not in btstack_aacp.c, because AACP is
+// closed on every signaling drop and its own copy is wiped with it.
+#define AVDTP_EAR_RESUME_DEBOUNCE_MS 600
+static bool    ear_report_known = false;
+static uint8_t ear_report_a = 0xFF;
+static uint8_t ear_report_b = 0xFF;
+// The stream went away while the AirPods were not worn; restart on wear.
+static bool    ear_wait_for_wear = false;
+static btstack_timer_source_t ear_resume_timer;
+
+// Not worn = at least one bud out / in the case.
+static bool ear_not_worn(void) {
+    return ear_report_known && (ear_report_a != 0x00 || ear_report_b != 0x00);
+}
+
+static bool ear_any_in(void) {
+    return ear_report_known && (ear_report_a == 0x00 || ear_report_b == 0x00);
+}
+
+static void ear_wait_clear(void) {
+    ear_wait_for_wear = false;
+    btstack_run_loop_remove_timer(&ear_resume_timer);
+}
+
+// Explicit unpair: the next headset starts with no ear history.
+static void ear_forget(void) {
+    ear_wait_clear();
+    ear_report_known = false;
+}
+
+// A bud is back in an ear and the stream is still down: bring it back.
+// Signaling is up but the media channel is gone, so go through one
+// disconnect + reconnect (the path that is known to work). Not a steal:
+// no HID Pause, short re-arm delay.
+// Drop signaling and let the reclaim timer reconnect, without touching the
+// host player (no HID Pause/Play) and with the short re-arm delay.
+static void avdtp_restart_no_keys(void) {
+    reclaim_steal = false;
+    a2dp_demo_timer_stop(&media_tracker);
+    reclaim_drop_issued = true;
+    avdtp_source_disconnect(media_tracker.avdtp_cid);
+}
+
+static void avdtp_restart_after_wear(void) {
+    if (reclaim_hold || we_paused_after_giveup) return;
+    if (is_streaming || !a2dp_is_connected_flag) { ear_wait_clear(); return; }
+    if (reclaim_drop_issued) return;
+    printf("[A2DP] worn again - restart stream (drop signaling, reconnect)\n");
+    ear_wait_clear();
+    avdtp_restart_no_keys();
+}
+
+static void ear_resume_timer_handler(btstack_timer_source_t *timer) {
+    UNUSED(timer);
+    if (!ear_wait_for_wear || !ear_any_in()) return;
+    if (!usb_wants_sink()) {
+        // Nothing to play right now. Stay armed: the next "USB wants the
+        // sink" request restarts the stream via a2dp_source_reconnect().
+        printf("[A2DP] worn again, USB idle - stream restarts on playback\n");
+        return;
+    }
+    avdtp_restart_after_wear();
+}
+
+// Called by AACP on every changed ear report (0=in 1=out 2=case).
+void avdtp_note_ear_state(uint8_t a, uint8_t b) {
+    if (a == 0xFF || b == 0xFF) return;
+    ear_report_known = true;
+    ear_report_a = a;
+    ear_report_b = b;
+    btstack_run_loop_remove_timer(&ear_resume_timer);
+    if (ear_wait_for_wear && ear_any_in()) {
+        // Sensors bounce while the buds are being put in; let them settle.
+        btstack_run_loop_set_timer_handler(&ear_resume_timer, ear_resume_timer_handler);
+        btstack_run_loop_set_timer(&ear_resume_timer, AVDTP_EAR_RESUME_DEBOUNCE_MS);
+        btstack_run_loop_add_timer(&ear_resume_timer);
+    }
+}
+
+// The sink dropped the stream. True if that is explained by the AirPods not
+// being worn, in which case the caller must not treat it as a steal.
+static bool avdtp_stream_loss_is_not_worn(const char *what) {
+    if (!ear_not_worn()) return false;
+    printf("[A2DP] %s while AirPods not worn (ear %u/%u) - wait for wear, no reclaim\n",
+           what, (unsigned) ear_report_a, (unsigned) ear_report_b);
+    ear_wait_for_wear = true;
+    return true;
 }
 
 // Another host took the stream while the USB host still wants it: re-claim
@@ -678,19 +708,21 @@ void avdtp_reclaim_hold_set(bool hold) {
 static void avdtp_reclaim_after_steal(void) {
     if (reclaim_hold) return;
     if (reclaim_drop_issued) return;
+    if (owns_report_pending) {
+        // owns=0 followed by the stream going away: the other host is playing.
+        avdtp_dual_connect_note_they_own();
+        return;
+    }
     if (we_paused_after_giveup) {
         printf("[A2DP] steal reclaim skipped (anti-ping-pong after give-up)\n");
         return;
     }
     reclaim_steal = true;
-    host_wake_stop();
-    if (is_usb_streaming && !we_paused_for_steal) {
-        // Pause the host player while the stream is away, so it does not
-        // keep playing into nothing; Play is sent once we have it back.
-        we_paused_for_steal = true;
-        hid_consumer_pause();
-        printf("[A2DP] steal: HID Pause (host session)\n");
-    }
+    // No HID Pause here and no HID Play when the stream is back (usbpods-max
+    // did both). The dongle cannot know whether the PC's media player is
+    // playing or was paused by the user, and a blind key started a paused
+    // YouTube tab next to a running game (live 2026-12-23). Media keys come
+    // only from the AirPods stem.
     aacp_reassert_ownership();
     a2dp_demo_timer_stop(&media_tracker);
     is_streaming = false;
@@ -705,21 +737,129 @@ static void avdtp_reclaim_after_steal(void) {
     reclaim_arm(AVDTP_RECLAIM_STEAL_DELAY_MS);
 }
 
-// AACP reported that the other host owns the stream (owns 1->0 or
+// --- Ownership reports and getting the stream back ---
+// "owns=0" from the AirPods is not always a steal. Right after a connect they
+// report the *previous* owner (seen live 2026-12-23: phone idle, our stream
+// accepted and running, owns 1->0 -> we went silent for good). So while our
+// stream is still up on a fresh connection we wait a moment, and if it is
+// still up we claim once more and keep playing; a real steal suspends or
+// closes the stream within that window and is handled as before.
+#define AVDTP_OWNS_SETTLE_MS  1500
+// There is no polling for "the other host has stopped": the AirPods accept
+// our START and our ownership claim even while the phone is playing, so a
+// periodic probe stole the stream back every few seconds (seen live
+// 2026-12-23). After a give-up the stream comes back only when the PC starts
+// playing again (see avdtp_usb_note_pcm) or reopens the speaker.
+static bool owns_report_pending  = false;
+static bool owns_reclaim_tried   = false;   // one extra claim per connection
+static btstack_timer_source_t owns_settle_timer;
+
+// --- Audio-source report (AACP 0x0E) ---
+// The AirPods announce which host is the audio source, and "none" when that
+// host stops (seen live 2026-12-23: phone address while it played, all zero
+// about 19 s after it was stopped; a brief "none" also shows up during the
+// handover itself, hence the settle time). That is the only way to learn that
+// the other host is done, so after a give-up it lets us take the stream back
+// while the PC is still making sound (a game that ignores HID Pause).
+#define AVDTP_SOURCE_NONE_SETTLE_MS 2000
+static bool audio_source_none = false;
+static btstack_timer_source_t source_none_timer;
+
+static void source_none_handler(btstack_timer_source_t *timer) {
+    UNUSED(timer);
+    if (!audio_source_none || !we_paused_after_giveup || reclaim_hold) return;
+    if (is_streaming) return;
+    if (!(is_usb_streaming && usb_audible)) {
+        printf("[A2DP] other host stopped, PC silent - stream returns on PC playback\n");
+        return;
+    }
+    if (ear_not_worn()) return;
+    printf("[A2DP] other host stopped and PC is playing - take the stream back\n");
+    we_paused_after_giveup = false;
+    if (!a2dp_is_connected_flag) {
+        a2dp_source_reconnect();
+        return;
+    }
+    if (reclaim_drop_issued) return;
+    avdtp_restart_no_keys();
+}
+
+// Called by AACP for every 0x0E report. none = no host is the audio source.
+void avdtp_note_audio_source(bool none) {
+    audio_source_none = none;
+    btstack_run_loop_remove_timer(&source_none_timer);
+    if (none && we_paused_after_giveup) {
+        btstack_run_loop_set_timer_handler(&source_none_timer, source_none_handler);
+        btstack_run_loop_set_timer(&source_none_timer, AVDTP_SOURCE_NONE_SETTLE_MS);
+        btstack_run_loop_add_timer(&source_none_timer);
+    }
+}
+
+static void owns_settle_handler(btstack_timer_source_t *timer) {
+    UNUSED(timer);
+    if (!owns_report_pending) return;
+    owns_report_pending = false;
+    if (!is_streaming || stream_lost) {
+        avdtp_dual_connect_note_they_own();
+        return;
+    }
+    if (aacp_get_owns() != AACP_OWNS_NO) return;   // already corrected
+    if (!owns_reclaim_tried) {
+        owns_reclaim_tried = true;
+        printf("[A2DP] owns=0 but our stream is still up - claim again, keep playing\n");
+        aacp_reassert_ownership();
+    } else {
+        printf("[A2DP] owns=0 again, stream still up - keep playing\n");
+    }
+}
+
+// AACP: the AirPods reported owns 1->0 (control 0x09 id 0x06).
+void avdtp_dual_connect_note_owns_lost(void) {
+    if (is_streaming && !stream_lost) {
+        printf("[A2DP] owns=0 reported, stream still up - wait %u ms before deciding\n",
+               (unsigned) AVDTP_OWNS_SETTLE_MS);
+        owns_report_pending = true;
+        btstack_run_loop_remove_timer(&owns_settle_timer);
+        btstack_run_loop_set_timer_handler(&owns_settle_timer, owns_settle_handler);
+        btstack_run_loop_set_timer(&owns_settle_timer, AVDTP_OWNS_SETTLE_MS);
+        btstack_run_loop_add_timer(&owns_settle_timer);
+        return;
+    }
+    avdtp_dual_connect_note_they_own();
+}
+
+// The other host owns the stream (confirmed owns 1->0, or an explicit
 // 0x11 SetOwnershipToFalse). Stop sending and stop fighting.
 void avdtp_dual_connect_note_they_own(void) {
     printf("[A2DP] peer owns stream - give up reclaim (anti-ping-pong)\n");
+    owns_report_pending = false;
+    btstack_run_loop_remove_timer(&owns_settle_timer);
+    // A fresh give-up: whatever "none" we saw before belongs to the handover.
+    audio_source_none = false;
+    btstack_run_loop_remove_timer(&source_none_timer);
     reclaim_steal = false;
     reclaim_tries = 0;
     reclaim_connect_pending = false;
     reclaim_drop_issued = false;
     we_paused_after_giveup = true;
-    we_paused_for_steal = false;
-    host_wake_stop();
     stream_lost = true;
     a2dp_demo_timer_stop(&media_tracker);
     is_streaming = false;
     btstack_run_loop_remove_timer(&reclaim_timer);
+}
+
+// AACP reported that ownership is ours again (the other host stopped). If the
+// USB host still wants the sink, take the stream back without waiting for a
+// fresh play/open edge from the PC.
+void avdtp_dual_connect_note_we_own(void) {
+    we_paused_after_giveup = false;
+    if (reclaim_hold || is_streaming) return;
+    if (!usb_wants_sink()) {
+        printf("[A2DP] ownership back, USB idle - stream restarts on playback\n");
+        return;
+    }
+    printf("[A2DP] ownership back and USB wants the sink - reconnect\n");
+    a2dp_source_reconnect();
 }
 
 static void suspend_recovery_handler(btstack_timer_source_t *timer) {
@@ -923,11 +1063,46 @@ void core1_aaceld_encoder_loop(void) {
     }
 }
 
+// Called from the USB audio path for every received speaker packet.
+// Detects silence -> audio, which after a give-up is the PC asking for the
+// AirPods back (the user pressed Play on the PC).
+void avdtp_usb_note_pcm(const int16_t *samples, uint16_t count) {
+    bool loud = false;
+    for (uint16_t i = 0; i < count; i++) {
+        int16_t v = samples[i];
+        if (v > USB_AUDIBLE_PEAK || v < -USB_AUDIBLE_PEAK) { loud = true; break; }
+    }
+    if (loud) {
+        usb_silent_run = 0;
+        if (!usb_audible && ++usb_audible_run >= USB_AUDIBLE_ON_PACKETS) {
+            usb_audible = true;
+            usb_audible_run = 0;
+            if (we_paused_after_giveup) {
+                printf("[USB] PC audio resumed after give-up - take the stream back\n");
+                we_paused_after_giveup = false;
+                usb_reconnect_req = true;
+            }
+        }
+    } else if (usb_audible) {
+        if (++usb_silent_run >= USB_AUDIBLE_OFF_PACKETS) {
+            usb_audible = false;
+            usb_silent_run = 0;
+            usb_audible_run = 0;
+        }
+    } else {
+        usb_audible_run = 0;
+    }
+}
+
 bool check_is_streaming(){
     return is_streaming;
 }
 
 void set_usb_streaming(bool flag){
+    if (flag != is_usb_streaming) {
+        printf("[USB] speaker PCM %s\n", flag ? "flowing" : "stopped");
+        if (!flag) { usb_audible = false; usb_audible_run = 0; usb_silent_run = 0; }
+    }
     if (flag && !is_usb_streaming) {
         // Host started playing again: a fresh request for the sink.
         we_paused_after_giveup = false;
@@ -1371,12 +1546,16 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             finish_setup_aac = false;
             status = avdtp_source_discover_stream_endpoints(media_tracker.avdtp_cid);
             a2dp_is_connected_flag = true;
+            owns_reclaim_tried = false;
+            owns_report_pending = false;
+            btstack_run_loop_remove_timer(&owns_settle_timer);
             reclaim_hold = false;
             reclaim_tries = 0;
             reclaim_steal = false;
             reclaim_connect_pending = false;
             reclaim_drop_issued = false;
             stream_lost = false;
+            ear_wait_clear();
             btstack_run_loop_remove_timer(&reclaim_timer);
 
             // Open the AACP channel (PSM 0x1001) to the same AirPods once
@@ -1891,8 +2070,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                         a2dp_demo_timer_start(&media_tracker);
                         is_streaming = true;
                         stream_lost = false;
+                        ear_wait_clear();
                         start_led_blink();
-                        host_wake_begin_after_stream();
                     }
                     break;
                 case AVDTP_SI_SUSPEND: {
@@ -1906,6 +2085,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                         // Our send-fail recovery: resume so AirPods reset their decoder.
                         printf("Auto-restarting stream (local recovery)...\n");
                         avdtp_source_start_stream(media_tracker.avdtp_cid, media_tracker.local_seid);
+                    } else if (avdtp_stream_loss_is_not_worn("stream paused")) {
+                        stream_lost = true;
                     } else if (usb_wants_sink() && !we_paused_after_giveup) {
                         // Unexpected pause while USB is the output: iPhone steal.
                         // An immediate START is rejected, so go through reclaim.
@@ -1982,10 +2163,11 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             printf("Streaming connection released.\n");
             set_led_mode_off();
             is_streaming = false;
-            host_wake_stop();
             if (!reclaim_hold && a2dp_is_connected_flag) {
                 stream_lost = true;
-                if (usb_wants_sink() && !we_paused_after_giveup) {
+                if (avdtp_stream_loss_is_not_worn("streaming released")) {
+                    // leave signaling + AACP up so the ear reports keep coming
+                } else if (usb_wants_sink() && !we_paused_after_giveup) {
                     printf("[A2DP] streaming released while USB wants the sink - steal reclaim\n");
                     avdtp_reclaim_after_steal();
                 }
@@ -2001,12 +2183,15 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             finish_setup_aac = false;
             is_streaming = false;
             stream_lost = false;
+            ear_wait_clear();
             // AACP rides on the same link; close it so the next signaling
             // connect reopens it cleanly (aacp_connect ignores a live cid).
             aacp_disconnect();
             printf("Signaling connection released.\n");
+            owns_report_pending = false;
+            btstack_run_loop_remove_timer(&owns_settle_timer);
+            btstack_run_loop_remove_timer(&source_none_timer);
             reclaim_drop_issued = false;
-            host_wake_stop();
             reclaim_arm_after_release();
             break;
         default:
@@ -2481,7 +2666,13 @@ void a2dp_source_reconnect(){
         return;
     }
     if (a2dp_is_connected_flag) {
-        if (stream_lost) {
+        if (stream_lost && ear_wait_for_wear) {
+            if (ear_any_in()) {
+                avdtp_restart_after_wear();
+            } else {
+                printf("[A2DP] sink wanted, but AirPods not worn - still waiting for wear\n");
+            }
+        } else if (stream_lost) {
             printf("[A2DP] sink wanted; signaling up but stream lost - steal reclaim\n");
             avdtp_reclaim_after_steal();
         }
