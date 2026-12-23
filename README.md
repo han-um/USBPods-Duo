@@ -152,9 +152,11 @@ An experiment. Most of the code was written by **Claude Code** (Anthropic's AI c
 
 ### Acknowledgments
 
-- **[USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W)** by wasdwasd0105: the whole foundation. USB audio, BTstack integration, AAC-ELD playback to AirPods.
-- **[librepods](https://github.com/librepods-org/librepods)**: the AACP protocol. The hi-res mic is a port of [PR #655](https://github.com/librepods-org/librepods/pull/655) by LuanAdemi.
-- **[usbpods-max](https://github.com/giiyms/usbpods-max)** by giiyms: automatic reconnect and mic boost come from there.
+This fork is an experiment in joining existing projects together. Nearly all of the hard work happened elsewhere.
+
+- **[librepods](https://github.com/librepods-org/librepods)**: where the microphone comes from. The proprietary Apple protocol the AirPods speak (AACP) has no public documentation; the librepods community worked it out over a long time by reverse engineering. On top of that, LuanAdemi implemented the hi-res microphone on Linux in [PR #655](https://github.com/librepods-org/librepods/pull/655), and this fork ports that to a board: the AACP byte sequences, the 0x58 stream layout and the decoder configuration are direct translations of that PR. The cure for playback on one bud only after the mic stops also comes from librepods. Without this community's work the project could not have been started. Thank you to all of it.
+- **[USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W)** by wasdwasd0105: the whole foundation. USB audio, BTstack integration and AAC-ELD playback to AirPods already worked before this fork added a single line, and the mic path follows its architecture throughout. The TinyUSB patch the Pico build needs was also found and fixed by the upstream author.
+- **[usbpods-max](https://github.com/giiyms/usbpods-max)** by giiyms: an excellent fork of this fork. Automatic reconnect and mic boost come from there, and they are what makes the device comfortable in daily use.
 
 ### License
 

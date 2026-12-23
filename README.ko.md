@@ -152,9 +152,11 @@ make flash CHIP=bl616 COMX=COM6     # 포트 이름은 환경에 맞게
 
 ### 감사
 
-- **[USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W)** (wasdwasd0105): 기반 전체. USB 오디오, BTstack 연동, AirPods로의 AAC-ELD 재생.
-- **[librepods](https://github.com/librepods-org/librepods)**: AACP 프로토콜. 특히 고음질 마이크를 구현한 LuanAdemi의 [PR #655](https://github.com/librepods-org/librepods/pull/655)를 옮겨 왔습니다.
-- **[usbpods-max](https://github.com/giiyms/usbpods-max)** (giiyms): 자동 재연결과 마이크 부스트를 여기서 가져왔습니다.
+이 포크는 이미 있던 프로젝트들을 이어 붙인 실험입니다. 어려운 일은 거의 다 다른 곳에서 이루어졌습니다.
+
+- **[librepods](https://github.com/librepods-org/librepods)**: 마이크 기능의 출처입니다. AirPods가 쓰는 Apple 전용 프로토콜(AACP)은 공개된 문서가 없고, librepods 커뮤니티가 오랜 시간 리버스 엔지니어링으로 밝혀낸 것입니다. 그 위에서 LuanAdemi가 [PR #655](https://github.com/librepods-org/librepods/pull/655)로 Linux용 고음질 마이크를 구현했고, 이 포크는 그것을 보드로 옮겼습니다. AACP 바이트 시퀀스, 0x58 스트림 구조, 디코더 설정은 그 PR을 그대로 번역한 것입니다. 마이크를 끌 때 한쪽만 들리던 문제를 푼 방법도 librepods에서 왔습니다. 이 커뮤니티의 작업이 없었다면 이 프로젝트는 시작할 수 없었습니다. 커뮤니티 전체에 감사드립니다.
+- **[USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W)** (wasdwasd0105): 기반 전체입니다. USB 오디오, BTstack 연동, 그리고 AirPods로의 AAC-ELD 재생은 이 포크가 한 줄을 보태기 전부터 이미 동작하고 있었습니다. 마이크 경로도 그 구조를 그대로 따릅니다. Pico 빌드에 필요한 TinyUSB 패치 역시 업스트림 작성자가 찾아 고친 것입니다.
+- **[usbpods-max](https://github.com/giiyms/usbpods-max)** (giiyms): 이 포크에서 다시 갈라져 나온 훌륭한 포크입니다. 자동 재연결과 마이크 부스트를 여기서 가져왔습니다. 매일 쓰기 편해진 것은 이 두 기능 덕분입니다.
 
 ### 라이선스
 
