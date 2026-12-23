@@ -40,6 +40,10 @@ sdk_add_include_directories(
 # pico-sdk's pico_btstack_classic sets this for the Pico build.
 sdk_add_compile_definitions(-DENABLE_CLASSIC=1)
 
+# printf() ends in bflb_console_write(); src/usb_bl616.c wraps it to copy the
+# log into the USB serial port as well.
+sdk_add_link_options(-Wl,--wrap=bflb_console_write)
+
 sdk_set_main_file(src/main.c)
 
 project(usbpods)
@@ -85,5 +89,5 @@ target_sources(app PRIVATE
     ${COMMON_DIR}/mic_gain.c
     src/hci_transport_bl616.c
     src/board_bl616.c
-    src/usb_stub.c
+    src/usb_bl616.c
 )

@@ -26,11 +26,13 @@
 #include "btstack_tlv.h"
 #include "classic/btstack_link_key_db_tlv.h"
 #include "hci.h"
+#include "hal_time_ms.h"
 
 #include "btstack_avdtp_source.h"
 #include "btstack_hci.h"
 #include "btstack_aacp.h"
 #include "aacp_mic_dec.h"
+#include "mic_gain.h"
 #include "usbpods_board.h"
 
 #include "board_bl616.h"
@@ -53,6 +55,11 @@ static void service_handler(btstack_timer_source_t *ts)
     }
     if (usb_mic_take_start_request()) aacp_mic_start();
     if (usb_mic_take_stop_request())  aacp_mic_stop();
+
+    uint32_t now_ms = hal_time_ms();
+    usb_bl616_service(now_ms);
+    // Store a changed mic boost, but not while audio runs (flash write).
+    mic_gain_persist_task(now_ms, !aacp_mic_active() && !check_is_streaming());
 
     btstack_run_loop_set_timer(ts, 50);
     btstack_run_loop_add_timer(ts);
@@ -102,6 +109,7 @@ int main(void)
         write_uint8_last_flash(0x1);
     }
 
+    mic_gain_init();
     usb_bl616_init();
 
     xTaskCreate(bt_task,  "bt",  BT_TASK_STACK_WORDS,  NULL, configMAX_PRIORITIES - 3, NULL);

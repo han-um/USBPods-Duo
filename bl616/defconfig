@@ -12,3 +12,11 @@ CONFIG_BLE_HOST_DISABLE =y
 # Key-value store on the PSM partition: link keys and the pairing slots.
 CONFIG_LITTLEFS =y
 CONFIG_LITTLEFS_KV_EASYFLASH =y
+
+# USB device: UAC2 headset + CDC log port (src/usb_bl616.c). The audio class
+# requests are handled in that file; the SDK's audio class driver is not used.
+CONFIG_CHERRYUSB =y
+CONFIG_CHERRYUSB_OSAL =freertos
+CONFIG_CHERRYUSB_DEVICE =y
+CONFIG_CHERRYUSB_DEVICE_CDC_ACM =y
+CONFIG_CHERRYUSB_DEVICE_AUDIO =y
