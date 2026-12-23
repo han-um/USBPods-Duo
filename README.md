@@ -1,14 +1,15 @@
-# USBPods Duo — AirPods playback and hi-res microphone on a PC, at the same time
+# USBPods Duo — AirPods playback and hi-res microphone on a PC or phone, at the same time
 
-![USBPods Duo: a PC connected over USB to a small board that talks Bluetooth to AirPods, playback out and microphone back at the same time](docs/banner.svg)
+![USBPods Duo: a PC or phone connected over USB to a small board that talks Bluetooth to AirPods, playback out and microphone back at the same time](docs/banner.svg)
 
 **English** | [한국어](README.ko.md)
 
-A fork of [USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W). A small board talks Bluetooth to the AirPods and shows up on the PC as a plain USB headset. No drivers needed.
+A fork of [USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W). A small board talks Bluetooth to the AirPods and shows up on the PC or phone it is plugged into as a plain USB headset. Below, the side the board is plugged into is called the **host**. No drivers needed.
 
 - **Playback**: 48 kHz stereo, sent to the AirPods as AAC-ELD (upstream's work).
 - **Microphone**: 64 kHz mono, the AirPods' hi-res mic stream decoded on the board (added by this fork).
 - Both run **at the same time**. Playback quality does not drop when the mic is on.
+- **No pairing with each host.** The AirPods are paired once, with the board. Plug the board into a USB port (USB-C on the BL616 board) and that host has them as speaker and microphone right away.
 
 > **The BL616 is the main target.** It is the board in daily use now, and development will centre on it from here on, because it has a USB-C connector and is smaller. The Pico 2 W build is built from the same shared code.
 
@@ -16,7 +17,7 @@ A fork of [USBPods-Pico2W](https://github.com/wasdwasd0105/USBPods-Pico2W). A sm
 
 ### Why
 
-Using the AirPods mic over a PC's own Bluetooth switches the link to the hands-free profile (HFP), and both playback and mic fall to telephone quality. iOS keeps playback running and fetches the mic audio over a proprietary Apple channel (AACP). This project implements that on the board, so **the connected device can use the mic with no loss of audio quality.**
+Using the AirPods mic over a PC's own Bluetooth switches the link to the hands-free profile (HFP), and both playback and mic fall to telephone quality. iOS keeps playback running and fetches the mic audio over a proprietary Apple channel (AACP). This project implements that on the board, so **the host can use the mic with no loss of audio quality.**
 
 ### Supported boards
 
@@ -52,7 +53,7 @@ Firmware files for each board are on this repository's releases page.
 
 ### Usage
 
-On the PC the Pico 2 W appears as the audio device `TinyUSB BT`, the BL616 as `USBPods BL616`.
+On the host the Pico 2 W appears as the audio device `TinyUSB BT`, the BL616 as `USBPods BL616`.
 
 | To do this | Do this |
 |---|---|
@@ -70,15 +71,15 @@ On the PC the Pico 2 W appears as the audio device `TinyUSB BT`, the BL616 as `U
 
 #### Using it next to another device
 
-The AirPods can stay connected to the board (the PC) and to another device such as an iPhone or iPad at the same time. Sound comes from one of them at a time.
+The AirPods can stay connected to the board (the host) and to another device such as an iPhone or iPad at the same time. Sound comes from one of them at a time.
 
-A PC often produces sound all the time, a running game for one. So the board does not hold on to the AirPods just because the PC is producing sound: **it gives way to the other device and comes back when that one is done.**
+A host that is a PC often produces sound all the time, a running game for one. So the board does not hold on to the AirPods just because the host is producing sound: **it gives way to the other device and comes back when that one is done.**
 
 | Situation | Result |
 |---|---|
-| The other device starts playing while you listen to the PC | The audio moves to that device, even if the PC keeps producing sound. |
-| The other device stops playing | After about 20 seconds the PC's audio is back, provided the PC is producing sound. |
-| The PC starts playing while the other device has the audio | The audio moves to the PC at once. |
+| The other device starts playing while you listen to the host | The audio moves to that device, even if the host keeps producing sound. |
+| The other device stops playing | After about 20 seconds the host's audio is back, provided the host is producing sound. |
+| The host starts playing while the other device has the audio | The audio moves to the host at once. |
 
 For example: with a game running, watching a video on an iPhone gives you the iPhone's sound, and shortly after you stop the video the game's sound returns.
 
@@ -154,9 +155,9 @@ Afterwards plug the board in again without BOOT to run the firmware. Memory figu
 ### Scope and limits
 
 - **Earbuds**: tested with AirPods Pro 3 only. Other recent AirPods may work; none were tried.
-- **PC**: tested with Windows 11 only. It is a standard USB audio device, so other systems should work; none were tried.
+- **Host**: confirmed working with a Windows 11 PC and an Android phone (Galaxy Fold 4). It is a standard USB audio device, so other hosts should work; none were tried.
 - **Codecs**: only the AirPods path (AAC-ELD) is tested. LDAC is removed; the plain AAC/SBC code is still there but untested.
-- **BL616**: run on a single QFN40 BL616 board with 4 MB flash. The chip has too few USB endpoints for the HID interface, and a volume change made on the AirPods is not reported to the PC.
+- **BL616**: run on a single QFN40 BL616 board with 4 MB flash. The chip has too few USB endpoints for the HID interface, and a volume change made on the AirPods is not reported to the host.
 
 ### About this fork
 
