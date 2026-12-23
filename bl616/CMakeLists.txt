@@ -40,9 +40,17 @@ sdk_add_include_directories(
 # pico-sdk's pico_btstack_classic sets this for the Pico build.
 sdk_add_compile_definitions(-DENABLE_CLASSIC=1)
 
+# Bring-up aid: leave a trail of start-up marks in flash (src/boot_crumbs.c).
+# Costs a sector erase and a few flash writes per boot; turn off once the
+# board boots reliably.
+sdk_add_compile_definitions(-DUSBPODS_BOOT_CRUMBS=1)
+
 # printf() ends in bflb_console_write(); src/usb_bl616.c wraps it to copy the
 # log into the USB serial port as well.
 sdk_add_link_options(-Wl,--wrap=bflb_console_write)
+# A crash keeps the log port alive instead of resetting (same file).
+sdk_add_link_options(-Wl,--wrap=bl_sys_reset_system)
+sdk_add_link_options(-Wl,--wrap=coredump_run)
 
 sdk_set_main_file(src/main.c)
 
@@ -90,4 +98,5 @@ target_sources(app PRIVATE
     src/hci_transport_bl616.c
     src/board_bl616.c
     src/usb_bl616.c
+    src/boot_crumbs.c
 )

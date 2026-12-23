@@ -4,7 +4,11 @@
 // speaker, 64 kHz mono mic) plus a CDC-ACM port that carries the log.
 // Counterpart of pico2w/src/tinyusb/ (uac.c, usb_descriptors.*, debug_cdc.c).
 //
-// NOT RUN ON HARDWARE YET.
+// USB must be started after the Bluetooth controller: the controller's start-up
+// resets the power domain the USB PHY sits in (the SDK's ble_usb_router example
+// says so, and on the board a USB started earlier got at most one bus reset
+// and then stayed dead, its PHY power bit cleared). So usb_bl616_init() is
+// called from the BTstack task once the controller reports itself working.
 //
 // What differs from the Pico build, and why:
 //
@@ -35,6 +39,7 @@
 #include "btstack_avdtp_source.h"
 #include "aacp_mic_dec.h"
 #include "mic_gain.h"
+#include "boot_crumbs.h"
 
 #define BUSID 0
 
@@ -400,12 +405,18 @@ static int audio_control_request(uint8_t busid, struct usb_setup_packet *setup, 
 // printf() ends in the SDK's bflb_console_write(); the linker wraps it (see
 // CMakeLists.txt) so that every byte also lands in this ring, and the ring is
 // drained to the CDC IN endpoint. The UART console keeps working.
+//
+// Nothing is sent before the host has opened the port (DTR): Windows accepts
+// and throws away what arrives earlier, and the boot log is exactly that. Until
+// then the ring keeps the newest LOG_RING_SIZE bytes.
 #define LOG_RING_SIZE 4096   // power of two
 static uint8_t           log_ring[LOG_RING_SIZE];
 static volatile uint32_t log_head, log_tail;   // free-running; index = value & (size - 1)
 static volatile bool     cdc_tx_busy;
+static volatile bool     cdc_dtr;              // host has the port open
 
 ssize_t __real_bflb_console_write(const void *data, size_t size);
+static void cdc_flush(void);
 
 ssize_t __wrap_bflb_console_write(const void *data, size_t size)
 {
@@ -418,6 +429,9 @@ ssize_t __wrap_bflb_console_write(const void *data, size_t size)
         // Nobody reading: keep the newest LOG_RING_SIZE bytes.
         if (log_head - log_tail > LOG_RING_SIZE) log_tail = log_head - LOG_RING_SIZE;
         bflb_irq_restore(f);
+        // Start sending right away: the log must not depend on a task that
+        // may never get to run. The IN-complete callback continues from there.
+        cdc_flush();
     }
     return __real_bflb_console_write(data, size);
 }
@@ -426,7 +440,7 @@ static void cdc_flush(void)
 {
     uintptr_t f = bflb_irq_save();
     uint32_t n = 0;
-    if (configured && !cdc_tx_busy) {
+    if (configured && cdc_dtr && !cdc_tx_busy) {
         n = log_head - log_tail;
         // One less than a full packet's multiple, so no zero-length packet is
         // needed to end the transfer.
@@ -445,6 +459,29 @@ static void cdc_in_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
     cdc_flush();
 }
 
+// The class driver calls this from the USB interrupt on SET_CONTROL_LINE_STATE.
+void usbd_cdc_acm_set_dtr(uint8_t busid, uint8_t intf, bool dtr)
+{
+    (void)busid; (void)intf;
+    cdc_dtr = dtr;
+    if (dtr) cdc_flush();
+}
+
+// The SDK's trap handler prints the cause (mcause, mepc) and then either dumps
+// the whole RAM to the UART, forever, or resets the chip - depending on the
+// SDK configuration. Either way the host never gets to read why over USB. So
+// both ends are wrapped (see CMakeLists.txt): after a crash the chip only
+// serves USB, by polling, because interrupts are off in the trap handler.
+// Unplug to restart.
+extern void USBD_IRQHandler(uint8_t busid);
+static void crash_hold(void)
+{
+    boot_crumb_trap();
+    for (;;) USBD_IRQHandler(BUSID);
+}
+void __wrap_coredump_run(void)        { crash_hold(); }
+void __wrap_bl_sys_reset_system(void) { crash_hold(); }
+
 // Nothing is read from the host; keep the endpoint armed so it does not stall.
 static void cdc_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
 {
@@ -456,11 +493,18 @@ static void cdc_out_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
 static void usbd_event_handler(uint8_t busid, uint8_t event)
 {
     (void)busid;
+    static uint8_t marks;   // bring-up trail: the first few bus events only
+    if (marks < 8) {
+        if (event == USBD_EVENT_RESET)        { marks++; boot_crumb(0x51); }
+        if (event == USBD_EVENT_CONFIGURED)   { marks++; boot_crumb(0x52); }
+        if (event == USBD_EVENT_DISCONNECTED) { marks++; boot_crumb(0x53); }
+    }
     switch (event) {
         case USBD_EVENT_RESET:
         case USBD_EVENT_DISCONNECTED:
             configured = false;
             cdc_tx_busy = false;
+            cdc_dtr = false;
             if (spk_open) avdtp_set_usb_speaker_open(false);
             if (mic_open) { mic_start_pending = false; mic_stop_pending = true; }
             spk_open = spk_armed = false;
@@ -534,6 +578,8 @@ static struct usbd_endpoint ep_cdc_out = { .ep_addr = EP_CDC_OUT, .ep_cb = cdc_o
 
 void usb_bl616_init(void)
 {
+    boot_crumb(0x05);
+    boot_crumb_regs(0);
     uint8_t chipid[8] = { 0 };
     bflb_efuse_get_chipid(chipid);
     snprintf(serial_string, sizeof(serial_string), "%02X%02X%02X%02X%02X%02X%02X%02X",
@@ -557,4 +603,6 @@ void usb_bl616_init(void)
     usbd_add_endpoint(BUSID, &ep_cdc_out);
 
     usbd_initialize(BUSID, 0, usbd_event_handler);
+    boot_crumb(0x06);
+    boot_crumb_regs(1);
 }

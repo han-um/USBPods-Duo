@@ -5,7 +5,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Register the descriptors and start the device controller.
+// Register the descriptors and start the device controller. Call it after the
+// Bluetooth controller is up (it resets the USB PHY) and after the audio queue
+// exists (speaker data goes straight into it).
 void usb_bl616_init(void);
 
 // Housekeeping that must run on the BTstack thread (it calls into the A2DP
