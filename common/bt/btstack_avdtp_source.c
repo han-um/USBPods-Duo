@@ -1975,8 +1975,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                     // must fit in what's left (error 33 = AACENC_MEMORY_ERROR)
                     up_heap_info_t hi;
                     up_heap_info(&hi);
-                    printf("ENC heap before open: arena=%u inuse=%u\n",
-                           (unsigned) hi.arena, (unsigned) hi.inuse);
+                    printf("ENC heap before open: arena=%u inuse=%u free=%u\n",
+                           (unsigned) hi.arena, (unsigned) hi.inuse, (unsigned) hi.free);
                 }
                 if ((err = aacEncOpen(&handleAAC, 0x01, 2)) != AACENC_OK) {
                     printf("Couldn't open AAC-ELD encoder: %d\n", err);
@@ -1985,8 +1985,8 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
                 {
                     up_heap_info_t hi;
                     up_heap_info(&hi);
-                    printf("ENC heap after open: arena=%u inuse=%u\n",
-                           (unsigned) hi.arena, (unsigned) hi.inuse);
+                    printf("ENC heap after open: arena=%u inuse=%u free=%u\n",
+                           (unsigned) hi.arena, (unsigned) hi.inuse, (unsigned) hi.free);
                 }
                 if ((err = aacEncoder_SetParam(handleAAC, AACENC_AOT, 39)) != AACENC_OK) {
                     printf("Couldn't set AAC-ELD AOT: %d\n", err);
@@ -2205,10 +2205,30 @@ static void packet_handler(uint8_t packet_type, uint16_t channel, uint8_t *packe
             // connect reopens it cleanly (aacp_connect ignores a live cid).
             aacp_disconnect();
             printf("Signaling connection released.\n");
-            owns_report_pending = false;
-            btstack_run_loop_remove_timer(&owns_settle_timer);
-            btstack_run_loop_remove_timer(&source_none_timer);
-            reclaim_drop_issued = false;
+            {
+                // The AirPods dropped the whole link right after telling us
+                // that the other host owns the audio (or after we had already
+                // yielded to it). Reconnecting at once only gets us dropped
+                // again - seen on the board as a connect chime every few
+                // seconds while the PC was silent. Stay away until the PC
+                // makes sound or reopens the speaker; both lift the pause and
+                // reconnect (avdtp_usb_note_pcm, avdtp_set_usb_speaker_open).
+                bool yielded = owns_report_pending || we_paused_after_giveup;
+                owns_report_pending = false;
+                btstack_run_loop_remove_timer(&owns_settle_timer);
+                btstack_run_loop_remove_timer(&source_none_timer);
+                reclaim_drop_issued = false;
+                if (yielded && !(is_usb_streaming && usb_audible)) {
+                    printf("[A2DP] link dropped by the AirPods, other host owns the audio and the PC is silent - "
+                           "reconnect on PC playback\n");
+                    we_paused_after_giveup = true;
+                    reclaim_steal = false;
+                    reclaim_tries = 0;
+                    reclaim_connect_pending = false;
+                    btstack_run_loop_remove_timer(&reclaim_timer);
+                    break;
+                }
+            }
             reclaim_arm_after_release();
             break;
         default:
