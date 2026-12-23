@@ -1,6 +1,6 @@
-![USBPods Duo: a PC connected over USB to a small board that talks Bluetooth to AirPods, playback out and microphone back at the same time](docs/banner.svg)
-
 # USBPods Duo — AirPods playback and hi-res microphone on a PC, at the same time
+
+![USBPods Duo: a PC connected over USB to a small board that talks Bluetooth to AirPods, playback out and microphone back at the same time](docs/banner.svg)
 
 **English** | [한국어](README.ko.md)
 
@@ -61,12 +61,26 @@ On the PC the Pico 2 W appears as the audio device `TinyUSB BT`, the BL616 as `U
 | Play | Select it as the output device. |
 | Use the mic | Select it as the recording device. It starts when a program opens it and stops when it closes it. |
 | Mic level | The recording volume slider adds 0 to +36 dB of gain. The value is stored on the board. |
-| Reconnect | Automatic. If a phone takes the audio, the board takes it back once the PC produces sound. |
+| Reconnect | Automatic. When the link drops, the board connects again. |
 
 - A short playback dropout when the mic stops is normal.
 - Near the top of the mic level range, loud sounds distort.
 - The BL616 firmware does not use the button yet, so for now there is no way to clear a stored pairing on the board.
 - Buttons and LED on the Pico 2 W work as in [upstream](https://github.com/wasdwasd0105/USBPods-Pico2W#usage).
+
+#### Using it next to another device
+
+The AirPods can stay connected to the board (the PC) and to another device such as an iPhone or iPad at the same time. Sound comes from one of them at a time.
+
+A PC often produces sound all the time, a running game for one. So the board does not hold on to the AirPods just because the PC is producing sound: **it gives way to the other device and comes back when that one is done.**
+
+| Situation | Result |
+|---|---|
+| The other device starts playing while you listen to the PC | The audio moves to that device, even if the PC keeps producing sound. |
+| The other device stops playing | After about 20 seconds the PC's audio is back, provided the PC is producing sound. |
+| The PC starts playing while the other device has the audio | The audio moves to the PC at once. |
+
+For example: with a game running, watching a video on an iPhone gives you the iPhone's sound, and shortly after you stop the video the game's sound returns.
 
 ## Developer guide
 
