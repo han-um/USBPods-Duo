@@ -1,3 +1,5 @@
+![USBPods Duo: PC와 USB로 연결된 작은 보드가 AirPods와 블루투스로 통신하며, 재생과 마이크가 동시에 오갑니다](docs/banner.svg)
+
 # USBPods Duo — PC에서 AirPods 재생과 고음질 마이크를 동시에
 
 [English](README.md) | **한국어**

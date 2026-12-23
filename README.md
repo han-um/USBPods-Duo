@@ -1,3 +1,5 @@
+![USBPods Duo: a PC connected over USB to a small board that talks Bluetooth to AirPods, playback out and microphone back at the same time](docs/banner.svg)
+
 # USBPods Duo — AirPods playback and hi-res microphone on a PC, at the same time
 
 **English** | [한국어](README.ko.md)
