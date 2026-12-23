@@ -414,6 +414,9 @@ static uint8_t           log_ring[LOG_RING_SIZE];
 static volatile uint32_t log_head, log_tail;   // free-running; index = value & (size - 1)
 static volatile bool     cdc_tx_busy;
 static volatile bool     cdc_dtr;              // host has the port open
+static volatile uint32_t cdc_tx_len;           // bytes of the packet in flight
+static volatile uint8_t  cdc_stall_ticks;      // service calls with that packet unfinished
+static uint32_t          cdc_restarts;
 
 ssize_t __real_bflb_console_write(const void *data, size_t size);
 static void cdc_flush(void);
@@ -446,10 +449,12 @@ static void cdc_flush(void)
         // needed to end the transfer.
         if (n > sizeof(cdc_tx_buf) - 1) n = sizeof(cdc_tx_buf) - 1;
         for (uint32_t i = 0; i < n; i++) cdc_tx_buf[i] = log_ring[log_tail++ & (LOG_RING_SIZE - 1)];
-        if (n) cdc_tx_busy = true;
+        if (n) { cdc_tx_busy = true; cdc_tx_len = n; cdc_stall_ticks = 0; }
     }
     bflb_irq_restore(f);
-    if (n) usbd_ep_start_write(BUSID, EP_CDC_IN, cdc_tx_buf, n);
+    if (n && usbd_ep_start_write(BUSID, EP_CDC_IN, cdc_tx_buf, n) != 0) {
+        cdc_tx_busy = false;        // refused: the bytes are lost, the port is not
+    }
 }
 
 static void cdc_in_cb(uint8_t busid, uint8_t ep, uint32_t nbytes)
@@ -565,6 +570,20 @@ void usb_bl616_service(uint32_t now_ms)
         spk_volume_last = vol;
     }
 
+    // A log packet that the host has not taken for a second while it has the
+    // port open is stuck (seen on the board: the port stayed silent for a whole
+    // session). Offer the same packet again instead of waiting forever.
+    if (cdc_tx_busy && cdc_dtr && configured) {
+        if (++cdc_stall_ticks >= 20) {
+            cdc_stall_ticks = 0;
+            cdc_restarts++;
+            usbd_ep_start_write(BUSID, EP_CDC_IN, cdc_tx_buf, cdc_tx_len);
+            printf("[USB] log port was stuck, packet offered again (%u)\n", (unsigned)cdc_restarts);
+        }
+    } else {
+        cdc_stall_ticks = 0;
+    }
+
     cdc_flush();
 }
 
@@ -579,7 +598,6 @@ static struct usbd_endpoint ep_cdc_out = { .ep_addr = EP_CDC_OUT, .ep_cb = cdc_o
 void usb_bl616_init(void)
 {
     boot_crumb(0x05);
-    boot_crumb_regs(0);
     uint8_t chipid[8] = { 0 };
     bflb_efuse_get_chipid(chipid);
     snprintf(serial_string, sizeof(serial_string), "%02X%02X%02X%02X%02X%02X%02X%02X",
@@ -604,5 +622,4 @@ void usb_bl616_init(void)
 
     usbd_initialize(BUSID, 0, usbd_event_handler);
     boot_crumb(0x06);
-    boot_crumb_regs(1);
 }

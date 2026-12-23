@@ -41,9 +41,11 @@ sdk_add_include_directories(
 sdk_add_compile_definitions(-DENABLE_CLASSIC=1)
 
 # Bring-up aid: leave a trail of start-up marks in flash (src/boot_crumbs.c).
-# Costs a sector erase and a few flash writes per boot; turn off once the
-# board boots reliably.
-sdk_add_compile_definitions(-DUSBPODS_BOOT_CRUMBS=1)
+# Costs a sector erase and a few flash writes per boot, so it is off unless
+# the environment variable USBPODS_BOOT_CRUMBS is set when configuring.
+if(DEFINED ENV{USBPODS_BOOT_CRUMBS})
+    sdk_add_compile_definitions(-DUSBPODS_BOOT_CRUMBS=1)
+endif()
 
 # printf() ends in bflb_console_write(); src/usb_bl616.c wraps it to copy the
 # log into the USB serial port as well.

@@ -41,19 +41,37 @@
 #include "hci_transport_bl616.h"
 
 // One received packet, already in HCI wire format (without the H4 type byte).
-#define RX_BUF_COUNT   8
-#define RX_BUF_SIZE    (1024 + 4 + 4)    // 3-DH5 payload 1021 + ACL header, rounded up
+//
+// Events and ACL data have separate pools. A lost event is not recoverable:
+// "number of completed packets" is the controller's send credit, and once
+// BTstack misses some it stops sending for good. While audio streams the
+// controller reports credits about a hundred times a second, and the BTstack
+// task can be busy for several milliseconds encoding a frame.
+#define RX_EVT_COUNT   32
+#define RX_EVT_SIZE    (2 + 255 + 3)     // event header + longest parameter block
+#define RX_ACL_COUNT   8
+#define RX_ACL_SIZE    (1024 + 4 + 4)    // 3-DH5 payload 1021 + ACL header, rounded up
 
 typedef struct {
     uint8_t  type;                       // HCI_EVENT_PACKET / HCI_ACL_DATA_PACKET
     uint16_t len;
-    uint8_t  data[RX_BUF_SIZE];
+    uint8_t *data;
 } rx_buf_t;
 
-static rx_buf_t       rx_bufs[RX_BUF_COUNT];
-static QueueHandle_t  rx_free;           // rx_buf_t* not in use
+static uint8_t        rx_evt_store[RX_EVT_COUNT][RX_EVT_SIZE];
+static uint8_t        rx_acl_store[RX_ACL_COUNT][RX_ACL_SIZE];
+static rx_buf_t       rx_evt_bufs[RX_EVT_COUNT];
+static rx_buf_t       rx_acl_bufs[RX_ACL_COUNT];
+static QueueHandle_t  rx_free_evt;       // rx_buf_t* not in use
+static QueueHandle_t  rx_free_acl;
 static QueueHandle_t  rx_ready;          // rx_buf_t* waiting for the BTstack task
-static volatile uint32_t rx_dropped;
+static volatile uint32_t rx_dropped_evt, rx_dropped_acl;
+static volatile uint32_t tx_errors;
+
+static void rx_release(rx_buf_t *b)
+{
+    xQueueSend(b->type == HCI_ACL_DATA_PACKET ? rx_free_acl : rx_free_evt, &b, 0);
+}
 
 static void (*packet_handler)(uint8_t packet_type, uint8_t *packet, uint16_t size);
 static btstack_data_source_t data_source;
@@ -65,13 +83,14 @@ static volatile bool sent_event_pending;
 static void onchip_rx(uint8_t pkt_type, uint16_t src_id, uint8_t *param, uint8_t param_len)
 {
     rx_buf_t *b = NULL;
-    if (xQueueReceive(rx_free, &b, 0) != pdTRUE) {
-        rx_dropped++;
+    bool acl = (pkt_type == BT_HCI_ACL_DATA);
+    if (xQueueReceive(acl ? rx_free_acl : rx_free_evt, &b, 0) != pdTRUE) {
+        if (acl) rx_dropped_acl++; else rx_dropped_evt++;
         return;
     }
 
     uint8_t *p = b->data;
-    b->type = HCI_EVENT_PACKET;
+    b->type = acl ? HCI_ACL_DATA_PACKET : HCI_EVENT_PACKET;
 
     switch (pkt_type) {
         case BT_HCI_CMD_CMP_EVT:                 // src_id = opcode
@@ -104,11 +123,10 @@ static void onchip_rx(uint8_t pkt_type, uint16_t src_id, uint8_t *param, uint8_t
             p += param_len;
             break;
         case BT_HCI_ACL_DATA:                    // param = controller descriptor
-            b->type = HCI_ACL_DATA_PACKET;
             p += bt_onchiphci_handle_rx_acl(param, p);
             break;
         default:                                 // SCO / vendor debug: not used
-            xQueueSend(rx_free, &b, 0);
+            rx_release(b);
             return;
     }
 
@@ -132,7 +150,16 @@ static void transport_process(btstack_data_source_t *ds, btstack_data_source_cal
     rx_buf_t *b;
     while (xQueueReceive(rx_ready, &b, 0) == pdTRUE) {
         packet_handler(b->type, b->data, b->len);
-        xQueueSend(rx_free, &b, 0);
+        rx_release(b);
+    }
+
+    // Lost packets and refused sends must not pass silently.
+    static uint32_t told_evt, told_acl, told_tx;
+    uint32_t de = rx_dropped_evt, da = rx_dropped_acl, te = tx_errors;
+    if (de != told_evt || da != told_acl || te != told_tx) {
+        told_evt = de; told_acl = da; told_tx = te;
+        printf("[HCI] LOST: %u events, %u ACL packets dropped (pool empty), %u sends refused\n",
+               (unsigned)de, (unsigned)da, (unsigned)te);
     }
 }
 
@@ -168,6 +195,7 @@ static int transport_send_packet(uint8_t packet_type, uint8_t *packet, int size)
     }
 
     int8_t err = bt_onchiphci_send(type, dest_id, &pkt);
+    if (err) tx_errors++;
 
     // Tell the stack its outgoing buffer is free again - from the run loop,
     // not from inside this call.
@@ -188,11 +216,18 @@ static void transport_init(const void *config)
 {
     (void)config;
 
-    rx_free  = xQueueCreate(RX_BUF_COUNT, sizeof(rx_buf_t *));
-    rx_ready = xQueueCreate(RX_BUF_COUNT, sizeof(rx_buf_t *));
-    for (int i = 0; i < RX_BUF_COUNT; i++) {
-        rx_buf_t *b = &rx_bufs[i];
-        xQueueSend(rx_free, &b, 0);
+    rx_free_evt = xQueueCreate(RX_EVT_COUNT, sizeof(rx_buf_t *));
+    rx_free_acl = xQueueCreate(RX_ACL_COUNT, sizeof(rx_buf_t *));
+    rx_ready    = xQueueCreate(RX_EVT_COUNT + RX_ACL_COUNT, sizeof(rx_buf_t *));
+    for (int i = 0; i < RX_EVT_COUNT; i++) {
+        rx_buf_t *b = &rx_evt_bufs[i];
+        b->data = rx_evt_store[i];
+        xQueueSend(rx_free_evt, &b, 0);
+    }
+    for (int i = 0; i < RX_ACL_COUNT; i++) {
+        rx_buf_t *b = &rx_acl_bufs[i];
+        b->data = rx_acl_store[i];
+        xQueueSend(rx_free_acl, &b, 0);
     }
 
     btble_controller_init(configMAX_PRIORITIES - 1);

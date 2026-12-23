@@ -51,7 +51,6 @@ static btstack_timer_source_t service_timer;
 // after a USB start made right after hci_init()).
 static btstack_packet_callback_registration_t hci_state_registration;
 static bool     usb_started;
-static uint32_t usb_started_ms;
 
 static void hci_state_handler(uint8_t packet_type, uint16_t channel, uint8_t *packet, uint16_t size)
 {
@@ -63,7 +62,6 @@ static void hci_state_handler(uint8_t packet_type, uint16_t channel, uint8_t *pa
     if (usb_started) return;
     usb_started = true;
     usb_bl616_init();
-    usb_started_ms = hal_time_ms();
 }
 
 // Requests latched by USB callbacks, executed in the BTstack task. Same list
@@ -83,8 +81,6 @@ static void service_handler(btstack_timer_source_t *ts)
     if (alive == 0)                         { alive = 1; boot_crumb(0x10); }
     else if (alive == 1 && now_ms >= 1000)  { alive = 2; boot_crumb(0x11); }
     else if (alive == 2 && now_ms >= 5000)  { alive = 3; boot_crumb(0x12); }
-    static bool snap;       // bring-up trail: USB registers 5 s after its start
-    if (usb_started && !snap && now_ms - usb_started_ms >= 5000) { snap = true; boot_crumb_regs(2); }
     usb_bl616_service(now_ms);
     // Store a changed mic boost, but not while audio runs (flash write).
     mic_gain_persist_task(now_ms, !aacp_mic_active() && !check_is_streaming());
